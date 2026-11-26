@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// ภาพรวมในรอบที่เลือก แยกสองมุมมอง
+// ภาพรวมในรอบที่เลือก สรุปบัญชีและบัตรเครดิตไว้หน้าเดียว
 // บัญชี: ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับหมวดเงินเดือน)
 // บัตรเครดิต: ยอดใช้ไปและ CashBack ของบัตรทุกใบ
 import { bankById } from '#shared/utils/banks'
@@ -7,7 +7,7 @@ import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney } from '#shared/utils/format'
 import { categoryById, type TxType } from '#shared/utils/categories'
 import { activePlans } from '#shared/utils/installment'
-import { cardDebt, groupCategoryOf, inCycle, inOverview, isCredit, overview } from '#shared/utils/stats'
+import { cardDebt, groupCategoryOf, inCycle, inOverview, isCredit, overview, type Account } from '#shared/utils/stats'
 
 const { state, cycleSettings } = useStore()
 
@@ -15,14 +15,10 @@ const cycleKey = ref(cycleOf(todayISO(), cycleSettings.value).key)
 const cycle = computed(() => shiftCycle(cycleKey.value, 0, cycleSettings.value))
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 
+const bankAccounts = computed(() => state.accounts.filter(inOverview))
 const creditAccounts = computed(() => state.accounts.filter(isCredit))
-// มีบัตรเครดิตถึงจะมีปุ่มสลับ
-const view = ref<'bank' | 'credit'>('bank')
-watch(creditAccounts, (c) => !c.length && (view.value = 'bank'))
-const viewAccounts = computed(() => (view.value === 'credit' ? creditAccounts.value : state.accounts.filter(inOverview)))
-const data = computed(() => overview(viewAccounts.value, state.transactions, cycle.value, salaryIds.value))
-const breakdownType = ref<'expense' | 'income'>('expense')
-watch(view, () => (breakdownType.value = 'expense'))
+const bank = computed(() => overview(bankAccounts.value, state.transactions, cycle.value, salaryIds.value))
+const credit = computed(() => overview(creditAccounts.value, state.transactions, cycle.value, salaryIds.value))
 
 // แตะบัตรเพื่อขยายดูรายการในรอบนี้ (ดูอย่างเดียว) ใหม่สุดก่อน
 const openCards = ref(new Set<string>())
@@ -35,72 +31,64 @@ const cardItems = (id: string) =>
   inCycle(state.transactions, cycle.value)
     .filter((t) => t.accountId === id && t.type !== 'transfer')
     .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
-// รายการผ่อนที่ยังมีงวดเหลือ (นับจากวันนี้ ไม่ขึ้นกับรอบที่เลือก)
 // ค้างชำระสะสมถึงวันนี้ (ไม่ขึ้นกับรอบที่เลือก)
 const debtOf = (id: string) => {
   const card = state.accounts.find((a) => a.id === id)
   return card ? cardDebt(card, state.transactions, todayISO()) : 0
 }
 const totalDebt = computed(() => creditAccounts.value.reduce((s, a) => s + Math.max(0, debtOf(a.id)), 0))
+// รายการผ่อนที่ยังมีงวดเหลือ (นับจากวันนี้ ไม่ขึ้นกับรอบที่เลือก)
 const plansOf = (id: string) => activePlans(state.transactions, id, todayISO())
 // รายการในหมวดที่แตะขยาย: นับแบบเดียวกับยอดรวม (groupCategoryOf)
-function itemsFor(type: TxType, category: string) {
-  const ids = new Set(viewAccounts.value.map((a) => a.id))
+const itemsIn = (accounts: Account[]) => (type: TxType, category: string) => {
+  const ids = new Set(accounts.map((a) => a.id))
   return inCycle(state.transactions, cycle.value).filter((t) => {
     const c = groupCategoryOf(t, ids, salaryIds.value)
     return c?.type === type && c.category === category
   })
 }
+const bankItems = computed(() => itemsIn(bankAccounts.value))
+const cardCategoryItems = computed(() => itemsIn(creditAccounts.value))
 </script>
 
 <template>
   <main class="page page-wide">
     <TopBar title="ภาพรวม" back="/" />
 
-    <!-- มือถือ: ยอดรวม → แต่ละบัญชี → แยกตามหมวด / จอกว้าง: ยอดรวมกับหมวดซ้าย แต่ละบัญชีขวา -->
+    <!-- มือถือ: ยอดรวม → แต่ละบัญชี/บัตร → แยกตามหมวด / จอกว้าง: ยอดรวมกับหมวดซ้าย แต่ละบัญชี/บัตรขวา -->
     <div class="lg:grid lg:grid-cols-[400px_1fr] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8">
       <div class="lg:col-start-1 lg:row-start-1">
-        <div v-if="creditAccounts.length" class="mb-2.5 grid grid-cols-2 rounded-[14px] bg-card-2 p-1">
-          <button
-            v-for="t in [{ key: 'bank', label: '🏦 บัญชี' }, { key: 'credit', label: '💳 บัตรเครดิต' }] as const"
-            :key="t.key"
-            type="button"
-            class="rounded-[10px] p-2 font-semibold"
-            :class="view === t.key ? 'bg-card text-ink shadow-card' : 'text-muted'"
-            @click="view = t.key"
-          >
-            {{ t.label }}
-          </button>
-        </div>
-
         <CycleNav v-model="cycleKey" />
 
-        <section v-if="view === 'bank'" class="card mt-2.5">
-          <div class="text-[13px] text-muted">ยอดเงินรวม ณ สิ้นรอบ</div>
-          <div class="text-[28px] leading-[1.2] font-bold tabular-nums">฿{{ formatMoney(data.total.closing) }}</div>
+        <section class="card mt-2.5">
+          <div class="text-[13px] text-muted">🏦 ยอดเงินรวม ณ สิ้นรอบ</div>
+          <div class="text-[28px] leading-[1.2] font-bold tabular-nums">฿{{ formatMoney(bank.total.closing) }}</div>
           <div class="mt-3 grid grid-cols-2 gap-2.5">
             <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
               <div class="text-[13px] text-muted">รายรับรวม</div>
-              <div class="text-xl font-bold tabular-nums text-income">{{ formatMoney(data.total.income) }}</div>
+              <div class="text-xl font-bold tabular-nums text-income">{{ formatMoney(bank.total.income) }}</div>
             </div>
             <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">
               <div class="text-[13px] text-muted">รายจ่ายรวม</div>
-              <div class="text-xl font-bold tabular-nums text-expense">{{ formatMoney(data.total.expense) }}</div>
+              <div class="text-xl font-bold tabular-nums text-expense">{{ formatMoney(bank.total.expense) }}</div>
             </div>
           </div>
-          <p class="mt-2 text-xs text-muted">ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) และไม่นับเงินที่โอนกันเองระหว่างบัญชีอื่น</p>
+          <p class="mt-2 text-xs text-muted">ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) และไม่นับเงินที่โอนระหว่างบัญชี</p>
         </section>
 
-        <section v-else class="card mt-2.5 grid grid-cols-2 gap-2.5">
-          <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">
-            <div class="text-[13px] text-muted">ใช้ไปรวม</div>
-            <div class="text-xl font-bold tabular-nums text-expense">{{ formatMoney(data.total.expense) }}</div>
+        <section v-if="creditAccounts.length" class="card mt-2.5">
+          <div class="text-[13px] text-muted">💳 บัตรเครดิต</div>
+          <div class="mt-2 grid grid-cols-2 gap-2.5">
+            <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">
+              <div class="text-[13px] text-muted">ใช้ไปรวม</div>
+              <div class="text-xl font-bold tabular-nums text-expense">{{ formatMoney(credit.total.expense) }}</div>
+            </div>
+            <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
+              <div class="text-[13px] text-muted">CashBack รวม</div>
+              <div class="text-xl font-bold tabular-nums text-income">{{ formatMoney(credit.total.income) }}</div>
+            </div>
           </div>
-          <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
-            <div class="text-[13px] text-muted">CashBack รวม</div>
-            <div class="text-xl font-bold tabular-nums text-income">{{ formatMoney(data.total.income) }}</div>
-          </div>
-          <div class="col-span-2 flex justify-between px-1 text-sm">
+          <div class="mt-2.5 flex justify-between px-1 text-sm">
             <span class="text-muted">ค้างชำระรวม (ถึงวันนี้)</span>
             <b class="tabular-nums">{{ formatMoney(totalDebt) }}</b>
           </div>
@@ -109,31 +97,30 @@ function itemsFor(type: TxType, category: string) {
 
       <div class="lg:col-start-2 lg:row-span-2 lg:row-start-1">
         <!-- บัญชีปกติ: ดูอย่างเดียว ไม่ใช่ลิงก์ (กันสับสนกับหน้าแรก) -->
-        <template v-if="view === 'bank'">
-          <div class="section-title lg:mt-0"><span>แต่ละบัญชี ({{ data.rows.length }})</span><span>รวมเงินโอน</span></div>
-          <div class="grid gap-2.5">
-            <div v-for="r in data.rows" :key="r.account.id" class="card flex items-center gap-3">
-              <BankLogo :bank-id="r.account.bankId" />
-              <div class="min-w-0 flex-1">
-                <div class="truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
-                <div class="flex flex-wrap gap-x-3 text-[13px] tabular-nums">
-                  <span class="text-income">รับ {{ formatMoney(r.summary.income) }}</span>
-                  <span class="text-expense">จ่าย {{ formatMoney(r.summary.expense) }}</span>
-                </div>
-              </div>
-              <div class="text-right">
-                <div class="text-[11px] text-muted">คงเหลือ</div>
-                <div class="text-[17px] font-bold tabular-nums">{{ formatMoney(r.summary.closing) }}</div>
+        <div class="section-title lg:mt-0"><span>แต่ละบัญชี ({{ bank.rows.length }})</span><span>ไม่นับเงินโอนระหว่างบัญชี</span></div>
+        <div v-if="bank.rows.length" class="grid gap-2.5">
+          <div v-for="r in bank.rows" :key="r.account.id" class="card flex items-center gap-3">
+            <BankLogo :bank-id="r.account.bankId" />
+            <div class="min-w-0 flex-1">
+              <div class="truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
+              <div class="flex flex-wrap gap-x-3 text-[13px] tabular-nums">
+                <span class="text-income">รับ {{ formatMoney(r.summary.income) }}</span>
+                <span class="text-expense">จ่าย {{ formatMoney(r.summary.expense) }}</span>
               </div>
             </div>
+            <div class="text-right">
+              <div class="text-[11px] text-muted">คงเหลือ</div>
+              <div class="text-[17px] font-bold tabular-nums">{{ formatMoney(r.summary.closing) }}</div>
+            </div>
           </div>
-        </template>
+        </div>
+        <div v-else class="card text-center text-sm text-muted">ยังไม่มีบัญชีในภาพรวม</div>
 
         <!-- บัตรเครดิต: แตะบัตรเพื่อดูรายการที่รูดและงวดผ่อน -->
-        <template v-else>
-          <div class="section-title lg:mt-0"><span>แต่ละบัตร ({{ data.rows.length }})</span><span>แตะเพื่อดูรายการ</span></div>
+        <template v-if="creditAccounts.length">
+          <div class="section-title"><span>แต่ละบัตร ({{ credit.rows.length }})</span><span>แตะเพื่อดูรายการ</span></div>
           <div class="grid gap-2.5">
-            <div v-for="r in data.rows" :key="r.account.id" class="card">
+            <div v-for="r in credit.rows" :key="r.account.id" class="card">
               <button
                 type="button"
                 class="flex w-full items-center gap-3 text-left"
@@ -191,21 +178,14 @@ function itemsFor(type: TxType, category: string) {
       </div>
 
       <div class="lg:col-start-1 lg:row-start-2">
-        <div class="section-title">
-          <span>แยกตามหมวด</span>
-          <span class="inline-flex rounded-[10px] bg-card-2 p-0.5">
-            <button
-              v-for="t in [{ key: 'expense', label: view === 'credit' ? 'ใช้ไป' : 'จ่าย' }, { key: 'income', label: view === 'credit' ? 'CashBack' : 'รับ' }] as const"
-              :key="t.key"
-              class="rounded-lg px-3 py-0.5 text-[13px] font-semibold"
-              :class="breakdownType === t.key ? 'bg-card text-ink shadow-card' : 'text-muted'"
-              @click="breakdownType = t.key"
-            >
-              {{ t.label }}
-            </button>
-          </span>
-        </div>
-        <CategoryBreakdown :summary="data.total" :type="breakdownType" :items-for="itemsFor" />
+        <div class="section-title"><span>🏦 รายจ่ายแยกตามหมวด</span></div>
+        <CategoryBreakdown :summary="bank.total" type="expense" :items-for="bankItems" />
+        <div class="section-title"><span>🏦 รายรับแยกตามหมวด</span></div>
+        <CategoryBreakdown :summary="bank.total" type="income" :items-for="bankItems" />
+        <template v-if="creditAccounts.length">
+          <div class="section-title"><span>💳 บัตรเครดิตใช้ไปแยกตามหมวด</span></div>
+          <CategoryBreakdown :summary="credit.total" type="expense" :items-for="cardCategoryItems" />
+        </template>
       </div>
     </div>
   </main>

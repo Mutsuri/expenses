@@ -63,21 +63,20 @@ describe('transfers', () => {
     expect(balanceOf(b, txs)).toBe(5000_00 - 300_00)
   })
 
-  it('counts money received as income and money sent as expense', () => {
+  it('does not count moving money between own accounts as income or expense', () => {
     const fromA = summarize(txs, 0, 'a')
-    expect(fromA.income).toBe(30000_00)
-    expect(fromA.expense).toBe(5000_00)
-    expect(fromA.byCategory.map((c) => c.category)).toEqual(['salary', 'transfer-out'])
+    expect(fromA).toMatchObject({ income: 30000_00, expense: 0, moved: -5000_00 })
+    expect(fromA.byCategory.map((c) => c.category)).toEqual(['salary'])
     const toB = summarize(txs, 0, 'b')
-    expect(toB.income).toBe(5000_00)
-    expect(toB.expense).toBe(300_00)
-    expect(toB.byCategory.map((c) => c.category)).toEqual(['transfer-in', 'food'])
+    expect(toB).toMatchObject({ income: 0, expense: 300_00, moved: 5000_00 })
+    expect(toB.byCategory.map((c) => c.category)).toEqual(['food'])
   })
 
   it('files money from the salary account under salary', () => {
     const toB = summarize(txs, 0, 'b', new Set(['a']))
-    expect(toB.income).toBe(5000_00)
+    expect(toB).toMatchObject({ income: 5000_00, moved: 0 })
     expect(toB.byCategory.map((c) => c.category)).toEqual(['salary', 'food'])
+    expect(summarize(txs, 0, 'a', new Set(['a']))).toMatchObject({ expense: 0, moved: -5000_00 })
   })
 
   it('shows the daily net from each side', () => {
@@ -100,8 +99,8 @@ describe('overview', () => {
   ]
   const { rows, total } = overview([salary, spend], txs, cycle, new Set(['s']))
 
-  it('แต่ละบัญชีนับเงินโอนด้วย', () => {
-    expect(rows[0]!.summary).toMatchObject({ income: 30_000_00, expense: 11_000_00, closing: 19_000_00 })
+  it('แต่ละบัญชีไม่นับเงินโอนเป็นรายจ่าย ยกเว้นเงินเดือนที่รับโอนมา', () => {
+    expect(rows[0]!.summary).toMatchObject({ income: 30_000_00, expense: 1_000_00, closing: 19_000_00 })
     expect(rows[1]!.summary).toMatchObject({ income: 10_000_00, expense: 500_00, closing: 9_700_00 })
   })
 
@@ -126,10 +125,15 @@ describe('overview ไม่รวมบัญชีเงินเดือน'
   ]
   const { rows, total } = overview([spend, save], txs, cycle, new Set(['s']))
 
-  it('โอนจากบัญชีเงินเดือนนับเป็นรายรับ โอนกันเองในกลุ่มไม่นับ รายการของบัญชีเงินเดือนไม่นับ', () => {
+  it('โอนจากบัญชีเงินเดือนนับเป็นรายรับ โอนกันเองหรือโอนคืนบัญชีเงินเดือนไม่นับ รายการของบัญชีเงินเดือนไม่นับ', () => {
     expect(rows.map((r) => r.account.id)).toEqual(['p', 'v'])
-    expect(total).toMatchObject({ income: 10_000_00, expense: 600_00, closing: 9_400_00 })
-    expect(total.byCategory.map((c) => `${c.type}:${c.category}`)).toEqual(['income:salary', 'expense:food', 'expense:transfer-out'])
+    expect(total).toMatchObject({ income: 10_000_00, expense: 500_00, closing: 9_400_00 })
+    expect(total.byCategory.map((c) => `${c.type}:${c.category}`)).toEqual(['income:salary', 'expense:food'])
+  })
+
+  it('ยอดรวมเท่ากับรับ-จ่ายของแต่ละบัญชีรวมกัน', () => {
+    expect(rows.reduce((s, r) => s + r.summary.income, 0)).toBe(total.income)
+    expect(rows.reduce((s, r) => s + r.summary.expense, 0)).toBe(total.expense)
   })
 })
 
@@ -149,7 +153,9 @@ describe('groupCategoryOf', () => {
     expect(groupCategoryOf(tx({ accountId: 's', type: 'expense', category: 'food' }), ids, salaryIds)).toBeNull()
     expect(groupCategoryOf(tx({ accountId: 's', toAccountId: 'p', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'income', category: 'salary' })
     expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'v', type: 'transfer' }), ids, salaryIds)).toBeNull()
-    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'c', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'expense', category: 'transfer-out' })
+    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'cash', type: 'transfer' }), ids, salaryIds)).toBeNull()
+    expect(groupCategoryOf(tx({ accountId: 'cash', toAccountId: 'p', type: 'transfer' }), ids, salaryIds)).toBeNull()
+    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 's', type: 'transfer' }), ids, salaryIds)).toBeNull()
   })
 })
 

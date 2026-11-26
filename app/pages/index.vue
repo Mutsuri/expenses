@@ -16,7 +16,7 @@ const paydayText = computed(() => {
   return today === cycle.value.start ? 'เงินเดือนออกวันนี้' : `อีก ${daysBetween(today, nextPayday.value)} วันเงินเดือนออก`
 })
 
-// บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (รวมเงินโอน เหมือนหน้าบัญชี)
+// บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (ไม่นับเงินโอนระหว่างบัญชี เหมือนหน้าบัญชี)
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const accounts = computed(() =>
   [...state.accounts]

@@ -1,4 +1,4 @@
-import { CARD_FUND, CARD_PAY, TRANSFER_IN, TRANSFER_OUT, type TxType } from './categories'
+import { CARD_FUND, CARD_PAY, type TxType } from './categories'
 import type { Cycle } from './cycle'
 
 export interface Account {
@@ -36,9 +36,7 @@ export interface Transaction {
 }
 
 export interface CycleSummary {
-  /** รวมเงินที่รับโอนมาจากบัญชีอื่น */
   income: number
-  /** รวมเงินที่โอนออกไปบัญชีอื่น */
   expense: number
   /** รายรับ − รายจ่าย */
   net: number
@@ -46,6 +44,8 @@ export interface CycleSummary {
   closing: number
   /** บัตรเครดิตได้รับชำระ (ไม่ใช่รายรับของบัตร) ฝั่งบัญชีที่จ่ายนับเป็นรายจ่ายหมวดชำระบัตรแทน */
   cardPay: number
+  /** เงินโอนเข้า − ออกระหว่างบัญชีของตัวเอง ไม่นับเป็นรายรับ/รายจ่าย แต่ทำให้ยอดคงเหลือเปลี่ยน */
+  moved: number
   byCategory: { type: TxType; category: string; amount: number }[]
 }
 
@@ -101,8 +101,8 @@ export function inCycle(txs: Transaction[], c: Pick<Cycle, 'start' | 'end'>): Tr
 
 /**
  * สรุปรายการ ถ้าใส่ accountId จะคิดการโอนจากมุมของบัญชีนั้น:
- * รับโอนเข้า = รายรับ (หมวด TRANSFER_IN หรือ 'salary' ถ้าโอนมาจากบัญชีรับเงินเดือน),
- * โอนออก = รายจ่าย (หมวด TRANSFER_OUT)
+ * โอนระหว่างบัญชีไม่นับเป็นรายรับ/รายจ่าย (เก็บใน moved) ยกเว้นรับโอนจากบัญชีรับเงินเดือน = รายรับหมวด 'salary'
+ * และชำระบัตร = รายจ่ายของบัญชีที่จ่าย
  */
 export function summarize(
   txs: Transaction[],
@@ -113,6 +113,7 @@ export function summarize(
   let income = 0
   let expense = 0
   let cardPay = 0
+  let moved = 0
   const cats = new Map<string, { type: TxType; category: string; amount: number }>()
   const addCat = (type: TxType, category: string, amount: number) => {
     const key = `${type}:${category}`
@@ -132,13 +133,11 @@ export function summarize(
         addCat('expense', CARD_PAY, t.amount)
         continue
       }
-      if (t.accountId === accountId) {
-        expense += t.amount
-        addCat('expense', TRANSFER_OUT, t.amount)
-      } else if (t.toAccountId === accountId) {
+      if (t.toAccountId === accountId && salaryIds.has(t.accountId)) {
         income += t.amount
-        addCat('income', salaryIds.has(t.accountId) ? 'salary' : TRANSFER_IN, t.amount)
-      }
+        addCat('income', 'salary', t.amount)
+      } else if (t.accountId === accountId) moved -= t.amount
+      else if (t.toAccountId === accountId) moved += t.amount
       continue
     }
     if (accountId && t.accountId !== accountId) continue
@@ -147,7 +146,7 @@ export function summarize(
     addCat(t.type, t.category, t.amount)
   }
   const byCategory = [...cats.values()].sort((a, b) => b.amount - a.amount)
-  return { income, expense, net: income - expense, closing, byCategory, cardPay }
+  return { income, expense, net: income - expense, closing, byCategory, cardPay, moved }
 }
 
 /** จัดกลุ่มรายการตามวัน ใหม่สุดก่อน ยอดสุทธิคิดจากมุมของบัญชี accountId */
@@ -165,7 +164,7 @@ export function groupByDay(txs: Transaction[], accountId: string): { date: strin
 
 export interface AccountOverview {
   account: Account
-  /** รับ/จ่ายของบัญชีนี้ในรอบ (รวมเงินโอนเข้า-ออก) */
+  /** รับ/จ่ายของบัญชีนี้ในรอบ (ไม่นับเงินโอนระหว่างบัญชี) */
   summary: CycleSummary
 }
 
@@ -179,8 +178,8 @@ export const cardDebt = (card: Account, txs: Transaction[], upTo: string) => -ba
 export const inOverview = (a: Account) => !a.salary && a.bankId !== 'cash' && !isCredit(a)
 
 /**
- * หมวดของรายการเมื่อมองทั้งกลุ่มบัญชี (null = ไม่นับ): โอนกันเองภายในกลุ่มไม่นับ
- * โอนเข้ามาจากนอกกลุ่ม = รายรับ (หมวด 'salary' ถ้ามาจากบัญชีรับเงินเดือน), โอนออกไปนอกกลุ่ม = รายจ่าย
+ * หมวดของรายการเมื่อมองทั้งกลุ่มบัญชี (null = ไม่นับ): โอนระหว่างบัญชีของตัวเองไม่นับ ไม่ว่าจะอยู่ในกลุ่มหรือไม่
+ * ยกเว้นรับโอนจากบัญชีรับเงินเดือน = รายรับหมวด 'salary' (เหมือนมุมของแต่ละบัญชีใน summarize)
  */
 export function groupCategoryOf(
   t: Transaction,
@@ -192,9 +191,7 @@ export function groupCategoryOf(
   if (isCardPay(t)) return fromIn && !ids.has(t.toAccountId ?? '') ? { type: 'expense', category: CARD_PAY } : null
   if (t.type !== 'transfer') return fromIn ? { type: t.type, category: t.category } : null
   const toIn = !!t.toAccountId && ids.has(t.toAccountId)
-  if (fromIn && !toIn) return { type: 'expense', category: TRANSFER_OUT }
-  if (toIn && !fromIn) return { type: 'income', category: salaryIds.has(t.accountId) ? 'salary' : TRANSFER_IN }
-  return null
+  return toIn && !fromIn && salaryIds.has(t.accountId) ? { type: 'income', category: 'salary' } : null
 }
 
 /** สรุปรวมของกลุ่มบัญชี นับหมวดตาม groupCategoryOf */
@@ -218,12 +215,12 @@ export function summarizeGroup(
     cats.set(key, row)
   }
   const byCategory = [...cats.values()].sort((a, b) => b.amount - a.amount)
-  return { income, expense, net: income - expense, closing, byCategory, cardPay: 0 }
+  return { income, expense, net: income - expense, closing, byCategory, cardPay: 0, moved: 0 }
 }
 
 /**
  * ภาพรวมของบัญชีที่ส่งมา ในรอบเดียวกัน
- * แต่ละบัญชีนับเงินโอนเข้า-ออกด้วย ส่วนยอดรวมไม่นับการโอนกันเองระหว่างบัญชีในกลุ่ม (ไม่ให้นับซ้ำ)
+ * แต่ละบัญชีไม่นับเงินโอนระหว่างบัญชี ส่วนยอดรวมไม่นับการโอนกันเองระหว่างบัญชีในกลุ่ม
  */
 export function overview(
   accounts: Account[],

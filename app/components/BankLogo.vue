@@ -9,7 +9,7 @@ const base = useRuntimeConfig().app.baseURL
 <template>
   <!-- ไฟล์โลโก้เป็นสัญลักษณ์สีขาว พื้นสีประจำธนาคารใส่ตรงนี้ -->
   <span
-    class="grid flex-none place-items-center overflow-hidden rounded-[26%]"
+    class="logo-pop grid flex-none place-items-center overflow-hidden rounded-[26%]"
     :style="{ width: `${size}px`, height: `${size}px`, background: bank.color, fontSize: `${size * 0.5}px` }"
   >
     <!-- สัญลักษณ์ในไฟล์เต็มกรอบ ย่อให้มีขอบเหมือนภาพตัวอย่างของ omise/banks-logo -->

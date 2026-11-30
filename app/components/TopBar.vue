@@ -14,7 +14,7 @@ function goBack(to: string | boolean) {
   <header class="mb-2 flex min-h-12 items-center gap-2">
     <button
       v-if="back"
-      class="size-10 rounded-full bg-card pb-1 text-[28px] leading-none shadow-card"
+      class="tap size-10 rounded-full bg-card pb-1 text-[28px] leading-none shadow-card"
       aria-label="ย้อนกลับ"
       @click="goBack(back)"
     >

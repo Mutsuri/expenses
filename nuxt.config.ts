@@ -11,6 +11,7 @@ export default defineNuxtConfig({
   vite: { plugins: [tailwindcss()] },
   app: {
     baseURL: base,
+    pageTransition: { name: 'page', mode: 'out-in' },
     head: {
       htmlAttrs: { lang: 'th' },
       title: 'จดจ่าย',

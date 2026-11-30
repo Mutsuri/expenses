@@ -25,7 +25,7 @@ function tap() {
 
 <template>
   <button
-    class="relative grid size-10 place-items-center rounded-full bg-card text-muted shadow-card active:scale-90"
+    class="tap relative grid size-10 place-items-center rounded-full bg-card text-muted shadow-card"
     type="button"
     :aria-label="`Google Sheet: ${label}`"
     :title="`Google Sheet: ${label}`"

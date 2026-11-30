@@ -2,7 +2,7 @@
 // คงเหลือ = ยกมาจากรอบก่อน + ยอดเริ่มต้นบัญชี (เฉพาะรอบแรก) + รายรับ − รายจ่าย + เงินโอนเข้า−ออก (+ ชำระบัตรที่บัตรได้รับ)
 
 import { cycleOf, shiftCycle, toISO, type Cycle, type CycleSettings } from './cycle'
-import { cardPayCover, inCycle, involves, summarize, type Account, type CycleSummary, type Transaction } from './stats'
+import { cardPayCover, inCycle, involves, isCash, refundsWhole, summarize, type Account, type CycleSummary, type Transaction } from './stats'
 
 export interface CycleRow {
   cycle: Cycle
@@ -32,7 +32,9 @@ export function accountCycles(
   let carriedIn = 0
   for (let i = 0; c.key <= current.key && i < 240; i++, c = shiftCycle(c.key, 1, s)) {
     const starting = i === 0 ? account.openingBalance : 0
-    const base = summarize(inCycle(txs, c), 0, account.id, salaryIds, cover)
+    const list = inCycle(txs, c)
+    const sum = summarize(list, 0, account.id, salaryIds, cover)
+    const base = isCash(account) ? refundsWhole(sum, list, account.id) : sum
     const closing = carriedIn + starting + base.net + base.cardPay + base.moved
     rows.push({ cycle: c, carriedIn, starting, summary: { ...base, closing } })
     carriedIn = closing

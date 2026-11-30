@@ -12,8 +12,6 @@ export const CATEGORIES: Record<TxType, Category[]> = {
     { id: 'game-buy', name: 'ซื้อเกม', icon: '🎮' },
     { id: 'online-shop', name: 'ซื้อของออนไลน์', icon: '🛒' },
     { id: 'mall-shop', name: 'ซื้อของในห้าง', icon: '🛍️' },
-    // Makro, Tops, Watsons
-    { id: 'household', name: 'ของใช้ / ซูเปอร์', icon: '🧺' },
     { id: 'electricity', name: 'ค่าไฟ', icon: '⚡' },
     { id: 'internet', name: 'เน็ตบ้าน', icon: '🌐' },
     { id: 'mobile', name: 'ค่ามือถือ', icon: '📱' },
@@ -50,9 +48,13 @@ export const TRANSFER_OUT = 'transfer-out'
 export const CARD_PAY = 'card-pay'
 /** โอนระหว่างบัญชีเพื่อเอาไปจ่ายบัตร: ยังเป็นการโอนปกติ แต่นับรอบเดียวกับบิล 'card-fund@YYYY-MM-DD' */
 export const CARD_FUND = 'card-fund'
+/** เงินเหลือจากรอบก่อน (มีเฉพาะในสรุปภาพรวม ไม่มีให้เลือกในฟอร์ม) */
+export const CARRY = 'carry'
 const TRANSFER_CATEGORIES: Record<string, Category> = {
   [TRANSFER_IN]: { id: TRANSFER_IN, name: 'รับโอน', icon: '🔁' },
   [TRANSFER_OUT]: { id: TRANSFER_OUT, name: 'โอนออก', icon: '🔁' },
+  [CARRY]: { id: CARRY, name: 'ยกมาจากรอบก่อน', icon: '🏦' },
+  [CARD_FUND]: { id: CARD_FUND, name: 'โอนไปจ่ายบัตร', icon: '💳' },
   [CARD_PAY]: { id: CARD_PAY, name: 'ชำระบัตรเครดิต', icon: '💳' },
 }
 

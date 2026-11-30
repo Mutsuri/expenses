@@ -1,5 +1,7 @@
 // ข้อมูลทั้งหมดเก็บในเครื่องแบบเข้ารหัส (useVault) แล้ว sync กับ Google Sheet ผ่าน useSync
+import { cashbackIdOf, cashbackOf, netCashback } from '#shared/utils/cashback'
 import { CALENDAR_MONTH } from '#shared/utils/cycle'
+import { cardFunding } from '#shared/utils/funding'
 import { DEFAULT_HOLIDAYS } from '#shared/utils/holidays'
 import { installmentOf, planInstallments } from '#shared/utils/installment'
 import { DEFAULT_OWNER, usesSalary } from '#shared/utils/users'
@@ -41,6 +43,11 @@ const state = reactive<State>({
   tombstones: [],
   syncConfig: { url: '', secret: '', lastSyncAt: null },
 })
+
+// รายการสำหรับแสดงผลและสรุปยอด (หัก CashBack ที่ตัวรายการแล้ว) ฟอร์มแก้ไขและ sync ใช้ state.transactions
+const netTxs = computed(() => netCashback(state.transactions))
+// โอนไปจ่ายบัตรก้อนไหนจ่ายของรายการไหน
+const funding = computed(() => cardFunding(netTxs.value, state.accounts))
 
 const user = ref<string | null>(null)
 const hasSalary = computed(() => !user.value || usesSalary(user.value))
@@ -133,6 +140,14 @@ function bury(kind: Tombstone['kind'], ids: string[]) {
   state.tombstones = [...state.tombstones.filter((t) => !ids.includes(t.id)), ...ids.map((id) => ({ kind, id, updatedAt: now }))]
 }
 
+/** ลบรายการ พร้อม CashBack ที่ผูกกับรายการนั้น */
+function dropTransactions(ids: string[]) {
+  const all = new Set(ids.flatMap((id) => [id, cashbackIdOf(id)]))
+  const gone = state.transactions.filter((t) => all.has(t.id)).map((t) => t.id)
+  state.transactions = state.transactions.filter((t) => !all.has(t.id))
+  bury('transaction', gone)
+}
+
 /** บัญชีรับเงินเดือนมีได้บัญชีเดียว */
 function clearSalary(exceptId: string, now: number) {
   for (const a of state.accounts) {
@@ -148,6 +163,8 @@ function touchSettings() {
 export function useStore() {
   return {
     state: readonly(state),
+    netTxs,
+    funding,
     open,
     /** รอจนเปิดข้อมูลของผู้ใช้เสร็จ (หลัง login) */
     whenReady: () => ready,
@@ -213,22 +230,39 @@ export function useStore() {
       onLocalChange()
     },
     removeTransaction(id: string) {
-      state.transactions = state.transactions.filter((t) => t.id !== id)
-      bury('transaction', [id])
+      dropTransactions([id])
       onLocalChange()
     },
-    /** จดรายจ่ายแบบผ่อน: สร้างรายการทีละงวด รอบละงวด */
-    addInstallments(t: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months: number) {
+    /** ตั้งยอด CashBack ของรายจ่ายบนบัตรเครดิต (ไม่มียอด = ลบของเดิม) */
+    setCashback(expenseId: string, amount?: number) {
+      const id = cashbackIdOf(expenseId)
+      const expense = state.transactions.find((t) => t.id === expenseId)
+      const old = state.transactions.find((t) => t.id === id)
+      if (expense && amount) {
+        const now = Date.now()
+        const next = cashbackOf(expense, amount)
+        if (old) Object.assign(old, next, { updatedAt: now })
+        else {
+          // เคยลบแล้วใส่ใหม่: ไม่ต้องแจ้งลบอีก
+          state.tombstones = state.tombstones.filter((t) => t.id !== id)
+          state.transactions.push({ ...next, createdAt: now, updatedAt: now })
+        }
+      } else if (old) dropTransactions([id])
+      else return
+      onLocalChange()
+    },
+    /** จดรายจ่ายแบบผ่อน: สร้างรายการทีละงวด รอบละงวด คืน id งวดแรก */
+    addInstallments(t: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months: number): string {
       const now = Date.now()
       const plan = planInstallments(t, months, newId(), cycleSettings.value)
       state.transactions.push(...plan.map((x) => ({ ...x, createdAt: now, updatedAt: now })))
       onLocalChange()
+      return plan[0]!.id
     },
     /** ลบทุกงวดของแผนผ่อน */
     removePlan(planId: string) {
       const ids = state.transactions.filter((t) => installmentOf(t.id)?.planId === planId).map((t) => t.id)
-      state.transactions = state.transactions.filter((t) => !ids.includes(t.id))
-      bury('transaction', ids)
+      dropTransactions(ids)
       onLocalChange()
     },
 

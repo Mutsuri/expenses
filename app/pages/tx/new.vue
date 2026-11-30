@@ -8,9 +8,9 @@ const toAccountId = typeof route.query.to === 'string' ? route.query.to : undefi
 
 if (!store.state.accounts.length) router.replace('/accounts/new')
 
-function save(v: Parameters<typeof store.addTransaction>[0], months?: number) {
-  if (months) store.addInstallments(v, months)
-  else store.addTransaction(v)
+function save(v: Parameters<typeof store.addTransaction>[0], months?: number, cashback?: number) {
+  const id = months ? store.addInstallments(v, months) : store.addTransaction(v)
+  store.setCashback(id, cashback)
   router.back()
 }
 </script>

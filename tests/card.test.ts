@@ -23,6 +23,12 @@ describe('card statement', () => {
     expect(b).toMatchObject({ periodStart: '2026-11-26', periodEnd: '2026-12-25', nextDueDate: '2027-01-15' })
   })
 
+  it('is payable from the 26th (shows the pay button)', () => {
+    const txs = [tx({ amount: 3_000_00, date: '2026-12-10' })]
+    expect(cardBill(card, txs, '2026-12-25').due).toBe(0)
+    expect(cardBill(card, txs, '2026-12-26').due).toBe(3_000_00)
+  })
+
   it('paying the bill resets it to 0', () => {
     const txs = [tx({ amount: 3_000_00, date: '2026-11-20' }), tx({ amount: 500_00, date: '2026-11-28' }), pay(3_000_00, '2026-12-01')]
     expect(cardBill(card, txs, '2026-12-02')).toMatchObject({ due: 0, billed: true, current: 500_00 })

@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById, type TxType } from '#shared/utils/categories'
 import { formatDay, formatMoney } from '#shared/utils/format'
-import { groupAmountOf, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { groupAmountOf, ownAmount, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const props = defineProps<{
   summary: CycleSummary
@@ -17,7 +17,7 @@ const { state } = useStore()
 const rows = computed(() => {
   const list = props.summary.byCategory.filter((c) => c.type === props.type)
   const total = list.reduce((s, c) => s + c.amount, 0)
-  return list.map((c) => ({ ...c, cat: categoryById(c.type, c.category), pct: total ? (c.amount / total) * 100 : 0 }))
+  return list.map((c) => ({ ...c, canOpen: !!props.itemsFor?.(c.type, c.category).length, cat: categoryById(c.type, c.category), pct: total ? (c.amount / total) * 100 : 0 }))
 })
 
 // หมวดที่ขยายอยู่ (เปิดได้หลายหมวดพร้อมกัน)
@@ -33,6 +33,9 @@ const accountName = (id?: string) => {
   const a = state.accounts.find((x) => x.id === id)
   return a ? a.name || bankById(a.bankId).name : ''
 }
+const shownAmount = (t: Transaction) => groupAmountOf(t, props.type, props.ids ?? new Set(), props.cover)
+// ยอดที่แสดงเป็นเฉพาะส่วนที่จ่ายเอง: บอกยอดเต็มกับยอดช่วยออกไว้ด้วย
+const partial = (t: Transaction) => props.type === 'expense' && t.type === 'expense' && !!t.shared && shownAmount(t) !== t.amount
 // ใหม่สุดก่อน
 const items = (category: string) =>
   [...(props.itemsFor?.(props.type, category) ?? [])].sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
@@ -42,11 +45,11 @@ const items = (category: string) =>
   <div v-if="rows.length" class="card">
     <div v-for="r in rows" :key="r.category">
       <component
-        :is="itemsFor ? 'button' : 'div'"
-        :type="itemsFor ? 'button' : undefined"
+        :is="r.canOpen ? 'button' : 'div'"
+        :type="r.canOpen ? 'button' : undefined"
         class="flex w-full items-center gap-3 py-1.5 text-left"
-        :aria-expanded="itemsFor ? open.has(r.category) : undefined"
-        @click="itemsFor && toggle(r.category)"
+        :aria-expanded="r.canOpen ? open.has(r.category) : undefined"
+        @click="r.canOpen && toggle(r.category)"
       >
         <span class="w-8 text-center text-[22px]">{{ r.cat.icon }}</span>
         <div class="flex-1">
@@ -58,12 +61,12 @@ const items = (category: string) =>
             <div class="bar-grow h-full rounded-[3px]" :class="type === 'income' ? 'bg-income' : 'bg-expense'" :style="{ width: `${r.pct}%` }" />
           </div>
         </div>
-        <span v-if="itemsFor" class="w-4 text-center text-muted transition-transform" :class="{ 'rotate-90': open.has(r.category) }" aria-hidden="true">›</span>
+        <span v-if="itemsFor" class="w-4 text-center text-muted transition-transform" :class="{ 'rotate-90': open.has(r.category), invisible: !r.canOpen }" aria-hidden="true">›</span>
       </component>
 
       <!-- รายการในหมวดนี้ (ดูอย่างเดียว แก้ไขที่หน้าบัญชี) -->
       <Transition name="expand">
-        <div v-if="itemsFor && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
+        <div v-if="r.canOpen && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
         <div v-for="t in items(r.category)" :key="t.id" class="flex items-center gap-3 py-2 text-sm">
           <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
           <div class="min-w-0 flex-1">
@@ -71,8 +74,12 @@ const items = (category: string) =>
             <div class="truncate text-xs text-muted">
               {{ accountName(t.accountId) }}<template v-if="t.toAccountId"> → {{ accountName(t.toAccountId) }}</template>
             </div>
+            <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
+            <div v-if="partial(t)" class="flex flex-wrap gap-x-2 text-xs whitespace-nowrap text-share">
+              <span v-if="!t.cashback">เต็ม {{ formatMoney(t.amount) }}</span><span>ช่วยออก {{ formatMoney(t.amount - ownAmount(t)) }}</span>
+            </div>
           </div>
-          <span class="flex-none tabular-nums">{{ formatMoney(groupAmountOf(t, type, ids ?? new Set(), cover)) }}</span>
+          <span class="flex-none tabular-nums">{{ formatMoney(shownAmount(t)) }}</span>
         </div>
       </div>
       </Transition>

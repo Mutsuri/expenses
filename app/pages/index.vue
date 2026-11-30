@@ -3,9 +3,10 @@ import { bankById } from '#shared/utils/banks'
 import { cycleOf, daysBetween, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
-import { balanceOf, cardDebt, cardPayCover, inCycle, inOverview, involves, isCredit, ownAmount, pocketBalance, pocketsOf, summarize, summarizeGroup, type Transaction } from '#shared/utils/stats'
+import { nettedCashback } from '#shared/utils/cashback'
+import { balanceOf, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carriedIn, ignoreCashShare, inCycle, inOverview, involves, isCash, isCredit, refundsWhole, pocketBalance, pocketsOf, summarize, summarizeGroup, totalSpend } from '#shared/utils/stats'
 
-const { state, hasSalary, cycleSettings } = useStore()
+const { state, netTxs, hasSalary, cycleSettings } = useStore()
 const { displayName } = useAuth()
 const today = todayISO()
 
@@ -18,29 +19,20 @@ const paydayText = computed(() => {
 
 // บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (ไม่นับเงินโอนระหว่างบัญชี เหมือนหน้าบัญชี)
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
-function spentOf(txs: Transaction[], id: string) {
-  let spent = 0
-  let shared = 0
-  for (const t of txs) {
-    if (t.type !== 'expense' || t.accountId !== id) continue
-    spent += t.amount
-    shared += t.amount - ownAmount(t)
-  }
-  return { spent, shared, own: spent - shared }
-}
-const cover = computed(() => cardPayCover(state.transactions))
+const cover = computed(() => cardPayCover(netTxs.value))
 const accounts = computed(() =>
   [...state.accounts]
     .sort((a, b) => Number(!!b.salary) - Number(!!a.salary))
     .map((a) => {
-      const txs = state.transactions.filter((t) => involves(t, a.id))
+      const txs = netTxs.value.filter((t) => involves(t, a.id))
+      const cycleTxs = inCycle(txs, cycle.value)
+      const sum = summarize(cycleTxs, 0, a.id, salaryIds.value, cover.value)
       const credit = isCredit(a)
       const bill = credit ? cardBill(a, txs, today) : null
       return {
         ...a, credit, debt: credit ? cardDebt(a, txs, today) : 0, bill, balance: balanceOf(a, txs),
-        cycle: summarize(inCycle(txs, cycle.value), 0, a.id, salaryIds.value, cover.value),
-        cycleSpent: credit ? spentOf(inCycle(txs, cycle.value), a.id).spent : 0,
-        split: bill ? spentOf(inCycle(txs, { start: bill.periodStart, end: today }), a.id) : null,
+        cashback: credit ? sum.income + nettedCashback(cycleTxs, new Set([a.id])) : 0,
+        cycle: isCash(a) ? refundsWhole(sum, cycleTxs, a.id) : sum,
         pockets: pocketsOf(a).map((p) => ({ ...p, balance: pocketBalance(a, txs, p.id) })),
       }
     }),
@@ -51,12 +43,22 @@ const { hidden: salaryHidden } = useHideSalary()
 // ภาพรวมรอบนี้ ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เหมือนหน้าภาพรวม)
 const others = computed(() => accounts.value.filter(inOverview))
 const total = computed(() =>
-  summarizeGroup(inCycle(state.transactions, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
+  summarizeGroup(inCycle(netTxs.value, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
 )
 const totalBalance = computed(() => others.value.reduce((s, a) => s + a.balance, 0))
-// บัตรเครดิตแยกไว้อีกบรรทัด ไม่รวมกับรายจ่ายด้านบน
+// รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด ส่วนยอดค้างชำระ (หัก CashBack แล้ว) แยกไว้อีกบรรทัด
 const cards = computed(() => accounts.value.filter((a) => a.credit))
-const cardsSpent = computed(() => cards.value.reduce((s, a) => s + a.cycleSpent, 0))
+const spend = computed(() => {
+  const ids = new Set(cards.value.map((a) => a.id))
+  const cash = new Set(state.accounts.filter(isCash).map((a) => a.id))
+  return totalSpend(total.value, cardOwnSpend(ignoreCashShare(inCycle(netTxs.value, cycle.value), ids, cash), ids))
+})
+// ยอดใหญ่ไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว
+const reserve = computed(() =>
+  cardReserve(netTxs.value, new Set(others.value.map((a) => a.id)), new Set(cards.value.map((a) => a.id))),
+)
+// รับ = เงินยกมาจากรอบก่อน + รายรับรอบนี้ (หน้าภาพรวมแยกก้อนให้ดู)
+const carry = computed(() => carriedIn(state.accounts.filter((a) => inOverview(a) || isCredit(a)), netTxs.value, cycle.value.start))
 const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.debt), 0))
 </script>
 
@@ -89,16 +91,16 @@ const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.
             <span>📊 ภาพรวมรอบนี้</span>
             <span class="text-xl leading-none">›</span>
           </div>
-          <div class="mt-0.5 text-[22px] font-bold tabular-nums">฿<CountUp :value="totalBalance" /></div>
+          <div class="mt-0.5 text-[22px] font-bold tabular-nums">฿<CountUp :value="totalBalance - reserve" /></div>
+          <div v-if="reserve" class="text-xs tabular-nums text-muted">ไม่รวมเงินกันไว้จ่ายบัตร <CountUp :value="reserve" /></div>
           <div class="mt-0.5 flex flex-wrap gap-x-3 text-sm font-semibold tabular-nums">
-            <span class="text-income">รับ <CountUp :value="total.income" /></span>
-            <span class="text-expense">จ่าย <CountUp :value="total.expense" /></span>
+            <span class="text-income">รับ <CountUp :value="carry + total.income" /></span>
+            <span class="text-expense">จ่าย <CountUp :value="spend.total" /></span>
             <span v-if="total.refunded" class="text-share">🤝 ได้คืน <CountUp :value="total.refunded" /></span>
           </div>
           <!-- เว้นเหนือและใต้บรรทัดบัตรเท่ากัน (pt-3 กับ pb-3 ของการ์ด) -->
           <div v-if="cards.length" class="mt-3 border-t border-line pt-3 text-sm tabular-nums">
-            <span class="text-muted">💳 บัตรเครดิตใช้ไป</span> <b class="text-expense"><CountUp :value="cardsSpent" /></b>
-            <template v-if="cardsDebt"><span class="ml-1.5 text-muted">· ค้างชำระ</span> <b><CountUp :value="cardsDebt" /></b></template>
+            <span class="text-muted">💳 บัตรเครดิตค้างชำระ</span> <b class="text-expense"><CountUp :value="cardsDebt" /></b>
           </div>
         </NuxtLink>
       </div>
@@ -124,11 +126,9 @@ const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.
                 </span>
               </div>
               <div v-if="a.bill?.due" class="text-[13px] tabular-nums text-expense">🧾 บิลรอชำระ <CountUp :value="a.bill.due" /> · ครบ {{ formatDay(a.bill.dueDate) }}</div>
-              <div v-if="a.credit && a.cycle.income" class="text-[13px] tabular-nums text-income">💸 CashBack +<CountUp :value="a.cycle.income" /></div>
-              <div v-if="a.split?.shared" class="pop mt-1 inline-flex flex-wrap gap-x-1.5 rounded-full bg-share px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">
-                <span>🤝 ช่วยออก <CountUp :value="a.split.shared" /></span><span>· จ่ายเอง <CountUp :value="a.split.own" /></span>
-              </div>
-              <div v-if="!a.credit" class="flex flex-wrap gap-x-3 text-[13px] tabular-nums">
+              <div v-if="a.cashback" class="pop mt-1 w-fit rounded-full bg-income px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">💸 CashBack +<CountUp :value="a.cashback" /></div>
+              <AccountFlow v-if="!a.credit && !a.salary" :summary="a.cycle" />
+              <div v-else-if="a.salary" class="flex flex-wrap gap-x-3 text-[13px] tabular-nums">
                 <span class="text-income">รับ <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.income" /></span>
                 <span class="text-expense">จ่าย <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.expense" /></span>
                 <span v-if="a.cycle.refunded" class="text-share">🤝 ได้คืน <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.refunded" /></span>

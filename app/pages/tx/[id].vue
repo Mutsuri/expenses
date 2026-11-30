@@ -36,7 +36,7 @@ function removePlan() {
           · แก้ไขด้านล่างมีผลกับงวดนี้งวดเดียว
         </p>
       </div>
-      <TxForm :initial="tx" @save="(v) => { store.updateTransaction(id, v); router.back() }" />
+      <TxForm :initial="tx" @save="(v, _, cashback) => { store.updateTransaction(id, v); store.setCashback(id, cashback); router.back() }" />
       <ConfirmButton class="btn btn-danger btn-block mt-2.5" :label="plan ? 'ลบงวดนี้' : 'ลบรายการ'" confirm-label="แตะอีกครั้งเพื่อลบ" @confirm="remove" />
       <ConfirmButton
         v-if="plan"

@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import { cashbackIdOf } from '#shared/utils/cashback'
 import { cardFundCategory, cardPayCategory } from '#shared/utils/card'
-import { CASHBACK, CATEGORIES } from '#shared/utils/categories'
+import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
-import { isCardFund, isCardPay, isCredit, pocketsOf, resolvePocket, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
+import { fundItemIds, fundStatementOf, withFundItems } from '#shared/utils/funding'
+import { isCardFund, isCardPay, isCash, isCredit, pocketsOf, resolvePocket, statementOfDate, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
 import { bankById } from '#shared/utils/banks'
 
 // toAccountId: ปลายทางการโอนเริ่มต้น (เช่น กดชำระบัตรจากหน้าบัตรเครดิต)
 const props = defineProps<{ initial?: Transaction; accountId?: string; type?: TxKind; toAccountId?: string }>()
-// months: จดเป็นรายการผ่อน (เฉพาะรายจ่ายใหม่บนบัตรเครดิต)
-const emit = defineEmits<{ save: [value: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months?: number] }>()
-const { state, hasSalary } = useStore()
+// months: จดเป็นรายการผ่อน (เฉพาะรายจ่ายใหม่บนบัตรเครดิต), cashback: ยอด CashBack ที่ได้จากรายจ่ายนี้ (ไม่มี = ลบของเดิม)
+const emit = defineEmits<{ save: [value: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months?: number, cashback?: number] }>()
+const { state, funding, hasSalary } = useStore()
 // ผู้ใช้ที่ไม่มีเงินเดือนไม่ต้องมีหมวดเงินเดือน, รายรับของบัตรเครดิตมีแค่ CashBack
 const categories = computed(() => ({
   expense: CATEGORIES.expense,
@@ -39,14 +41,24 @@ const cashAccounts = computed(() => state.accounts.filter((a) => !isCredit(a)))
 const accountOptions = computed(() => (type.value === 'transfer' ? cashAccounts.value : state.accounts))
 const onCredit = computed(() => isCredit(state.accounts.find((a) => a.id === accountId.value) ?? { bankId: '' }))
 
-// แท็บประเภทรายการ (โอนได้เมื่อมีบัญชีปลายทาง, บัตรเครดิตมีรายจ่ายกับ CashBack)
+// แท็บประเภทรายการ (โอนได้เมื่อมีบัญชีปลายทาง) บัตรเครดิตไม่มีแท็บ ใส่ CashBack ในช่องติ๊กแทน
+const COLORS: Record<TxKind, string> = { expense: 'text-expense', income: 'text-income', transfer: 'text-accent' }
 const tabs = computed(() =>
   [
-    { type: 'expense' as const, label: 'รายจ่าย', color: 'text-expense' },
-    { type: 'income' as const, label: onCredit.value ? 'CashBack' : 'รายรับ', color: 'text-income' },
-    { type: 'transfer' as const, label: 'โอน', color: 'text-accent' },
-  ].filter((t) => t.type !== 'transfer' || (!onCredit.value && cashAccounts.value.length > 0 && state.accounts.length > 1)),
+    { type: 'expense' as const, label: 'รายจ่าย' },
+    { type: 'income' as const, label: 'รายรับ' },
+    { type: 'transfer' as const, label: 'โอน' },
+  ].filter((t) => t.type !== 'transfer' || (cashAccounts.value.length > 0 && state.accounts.length > 1)),
 )
+// CashBack ที่ได้จากรายจ่ายบนบัตร (เก็บเป็นรายรับแยกรายการที่ผูกกัน)
+const linkedCashback = props.initial && state.transactions.find((t) => t.id === cashbackIdOf(props.initial!.id))
+const cashback = ref(!!linkedCashback)
+const cashbackAmount = ref(linkedCashback ? formatMoney(linkedCashback.amount).replace(/,/g, '') : '')
+const canCashback = computed(() => onCredit.value && type.value === 'expense')
+// จดใหม่ในแท็บรายรับแล้วเลือกบัตรเครดิต: เป็นรายจ่าย (บัตรไม่มีแท็บให้สลับกลับ)
+watch(onCredit, (on) => {
+  if (on && !props.initial && type.value === 'income') type.value = 'expense'
+})
 
 const targets = computed(() => state.accounts.filter((a) => a.id !== accountId.value || pocketsOf(a).length > 0))
 const accountPockets = computed(() => pocketsOf(state.accounts.find((a) => a.id === accountId.value)))
@@ -68,7 +80,32 @@ const forCard = ref(!!props.initial && isCardFund(props.initial))
 const fundCategory = computed(() =>
   props.initial && isCardFund(props.initial) ? props.initial.category : cardFundCategory(creditAccounts.value, state.transactions, date.value),
 )
-const fundStatement = computed(() => fundCategory.value.split('@')[1])
+const fundStatement = computed(() => fundStatementOf(fundCategory.value))
+// เลือกรายการบนบัตรที่โอนก้อนนี้จ่าย (ไม่เลือกก็ได้) ยอดที่เหลือไม่นับโอนก้อนที่กำลังแก้
+const fundPicked = ref<string[]>(props.initial && isCardFund(props.initial) ? fundItemIds(props.initial.category) : [])
+const fundList = computed(() => {
+  if (type.value !== 'transfer' || !forCard.value) return []
+  const mine = new Map((props.initial ? funding.value.byFund.get(props.initial.id) : undefined)?.map((p) => [p.item.tx.id, p.amount]))
+  return [...funding.value.items.values()]
+    .filter((i) => i.need > 0 && statementOfDate(i.tx.date) === fundStatement.value)
+    .map((i) => ({
+      id: i.tx.id,
+      name: i.tx.note || categoryById('expense', i.tx.category).name,
+      card: state.accounts.find((a) => a.id === i.tx.accountId)?.name ?? '',
+      date: i.tx.date,
+      left: i.need - i.funded + (mine.get(i.tx.id) ?? 0),
+    }))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+})
+const fundChosen = computed(() => fundList.value.filter((i) => fundPicked.value.includes(i.id)))
+const fundSum = computed(() => fundChosen.value.reduce((s, i) => s + i.left, 0))
+const fundDiff = computed(() => (parseMoney(amount.value) ?? 0) - fundSum.value)
+function toggleFund(id: string) {
+  fundPicked.value = fundPicked.value.includes(id) ? fundPicked.value.filter((x) => x !== id) : [...fundPicked.value, id]
+  // จดใหม่: เติมยอดโอนให้ตามที่เลือก (แก้เองทีหลังได้) แก้รายการเดิม: ไม่แตะยอดที่จดไว้
+  if (!props.initial) amount.value = fundSum.value ? formatMoney(fundSum.value).replace(/,/g, '') : ''
+  error.value = ''
+}
 
 // ผ่อน: เฉพาะตอนจดรายจ่ายใหม่บนบัตรเครดิต (งวดที่สร้างแล้วแก้ทีละงวด)
 const installment = ref(false)
@@ -109,6 +146,8 @@ const refundTotal = computed(() =>
   refundRows.value.reduce((sum, r) => sum + (parseMoney(refundInputs.value[r.key] ?? '') ?? 0), 0),
 )
 const refundLeft = computed(() => (parseMoney(sharedAmount.value) ?? 0) - refundTotal.value)
+// คืนเข้าเงินสดอย่างเดียว: ส่วนเกินเป็นเงินได้คืน ไม่ใช่รายรับ
+const cashOnly = computed(() => refundRows.value.every((r) => isCash(r) || !parseMoney(refundInputs.value[r.key] ?? '')))
 function fillRefund(id: string) {
   const left = refundLeft.value + (parseMoney(refundInputs.value[id] ?? '') ?? 0)
   if (left > 0) refundInputs.value[id] = formatMoney(left).replace(/,/g, '')
@@ -155,13 +194,22 @@ watch(
 )
 
 function submit() {
+  let back: number | undefined
+  if (canCashback.value && cashback.value) {
+    back = parseMoney(cashbackAmount.value) ?? undefined
+    if (!back) return (error.value = 'ใส่ยอด CashBack')
+  }
+  // เว้นยอดรายจ่ายว่าง = จดเฉพาะ CashBack (เช่น ได้ตอนสรุปยอด)
+  if (back && !props.initial && !amount.value.trim() && !installment.value && !split.value) {
+    return emit('save', { type: 'income', amount: back, category: CASHBACK, accountId: accountId.value, date: date.value, note: note.value.trim() })
+  }
   const value = parseMoney(amount.value)
   if (!value) return (error.value = 'ใส่จำนวนเงิน')
   if (!accountId.value) return (error.value = 'เลือกบัญชี')
   if (type.value === 'transfer') {
     if (!toAccountId.value || !targets.value.some((a) => a.id === toAccountId.value)) return (error.value = 'เลือกบัญชีปลายทาง')
     if (pocketMove.value && toPocket.value === pocket.value) return (error.value = 'เลือกกระเป๋าปลายทางให้ต่างจากต้นทาง')
-    const category = pocketMove.value ? 'transfer' : toCredit.value ? payCategory.value : forCard.value && creditAccounts.value.length ? fundCategory.value : 'transfer'
+    const category = pocketMove.value ? 'transfer' : toCredit.value ? payCategory.value : forCard.value && creditAccounts.value.length ? withFundItems(fundCategory.value, fundChosen.value.map((i) => i.id)) : 'transfer'
     return emit('save', {
       type: 'transfer', amount: value, category, accountId: accountId.value, toAccountId: toAccountId.value,
       date: date.value, note: note.value.trim(), shared: undefined, refunds: undefined,
@@ -196,19 +244,20 @@ function submit() {
       pocket: accountPockets.value.length ? pocket.value : undefined, toPocket: undefined,
     },
     canInstall.value && installment.value ? months.value : undefined,
+    back,
   )
 }
 </script>
 
 <template>
   <form @submit.prevent="submit">
-    <div class="mb-3 grid auto-cols-fr grid-flow-col rounded-[14px] bg-card-2 p-1">
+    <div v-if="!onCredit || type === 'transfer'" class="mb-3 grid auto-cols-fr grid-flow-col rounded-[14px] bg-card-2 p-1">
       <button
         v-for="t in tabs"
         :key="t.type"
         type="button"
         class="rounded-[10px] p-2.5 font-semibold"
-        :class="type === t.type ? `bg-card shadow-card ${t.color}` : 'text-muted'"
+        :class="type === t.type ? `bg-card shadow-card ${COLORS[t.type]}` : 'text-muted'"
         @click="type = t.type"
       >
         {{ t.label }}
@@ -220,7 +269,7 @@ function submit() {
       <input
         v-model="amount"
         class="min-w-0 flex-1 bg-transparent text-4xl font-bold tabular-nums outline-none"
-        :class="tabs.find((t) => t.type === type)?.color"
+        :class="COLORS[type]"
         inputmode="decimal"
         placeholder="0.00"
         autofocus
@@ -295,6 +344,54 @@ function submit() {
           <p v-if="forCard" class="mx-1 mt-1.5 text-[13px] text-muted">
             นับเป็นรอบเดียวกับบิลสรุปยอด {{ fundStatement ? formatDay(fundStatement) : '' }} (รอบที่รูดบัตร) ไม่นับในรอบที่โอน
           </p>
+          <div v-if="forCard && fundList.length" class="mt-2.5">
+            <div class="mx-1 mb-1.5 text-[13px] text-muted">จ่ายของรายการไหน (ไม่เลือกก็ได้)</div>
+            <div class="divide-y divide-line rounded-xl bg-card-2 px-3">
+              <label
+                v-for="i in fundList"
+                :key="i.id"
+                class="flex items-center gap-2.5 py-2"
+                :class="i.left > 0 || fundPicked.includes(i.id) ? 'cursor-pointer' : 'opacity-60'"
+              >
+                <input
+                  type="checkbox"
+                  class="size-5 flex-none accent-accent"
+                  :checked="fundPicked.includes(i.id)"
+                  :disabled="i.left <= 0 && !fundPicked.includes(i.id)"
+                  @change="toggleFund(i.id)"
+                >
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-sm">{{ i.name }}</span>
+                  <span class="block truncate text-xs text-muted">{{ formatDay(i.date) }} · {{ i.card }}</span>
+                </span>
+                <span v-if="i.left > 0" class="flex-none text-sm tabular-nums">{{ formatMoney(i.left) }}</span>
+                <span v-else class="flex-none text-xs font-semibold text-income">✓ กันเงินแล้ว</span>
+              </label>
+            </div>
+            <div v-if="fundChosen.length" class="mx-1 mt-1.5 flex flex-wrap justify-between gap-x-3 text-[13px] tabular-nums">
+              <span class="text-muted">รวมที่เลือก <b class="text-ink">{{ formatMoney(fundSum) }}</b></span>
+              <span v-if="fundDiff" class="text-accent">ยอดโอน{{ fundDiff > 0 ? 'เกิน' : 'ขาด' }} {{ formatMoney(Math.abs(fundDiff)) }}</span>
+            </div>
+          </div>
+        </template>
+      </div>
+      <div v-if="canCashback" class="field">
+        <label class="flex cursor-pointer items-center gap-2.5">
+          <input v-model="cashback" type="checkbox" class="size-[22px] flex-none accent-accent" @change="error = ''">
+          <b>CashBack</b>
+        </label>
+        <template v-if="cashback">
+          <label class="mt-2 flex items-center gap-2 rounded-xl bg-card-2 px-3.5 py-2.5">
+            <span class="text-muted">ได้ CashBack ฿</span>
+            <input
+              v-model="cashbackAmount"
+              class="min-w-0 flex-1 bg-transparent text-lg font-semibold text-income tabular-nums outline-none"
+              inputmode="decimal"
+              placeholder="0.00"
+              @input="error = ''"
+            >
+          </label>
+          <p v-if="!initial" class="mx-1 mt-1.5 text-[13px] text-muted">ถ้าจดเฉพาะ CashBack ให้เว้นยอดรายจ่ายด้านบนว่างไว้</p>
         </template>
       </div>
       <div v-if="canInstall" class="field">
@@ -353,7 +450,7 @@ function submit() {
             </div>
           </div>
           <p class="mx-1 mt-1.5 text-[13px]" :class="refundLeft < 0 ? 'font-semibold text-income' : 'text-muted'">
-            <template v-if="refundLeft < 0">ได้มาเกินยอดที่ช่วยออก {{ formatMoney(-refundLeft) }} · ส่วนเกินนับเป็นรายรับ (อื่น ๆ)</template>
+            <template v-if="refundLeft < 0">ได้มาเกินยอดที่ช่วยออก {{ formatMoney(-refundLeft) }} · {{ cashOnly ? 'นับเป็นเงินได้คืนทั้งหมด ไม่นับเป็นรายรับ' : 'ส่วนเกินที่เข้าบัญชีธนาคารนับเป็นรายรับ (อื่น ๆ)' }}</template>
             <template v-else-if="refundTotal && refundLeft > 0">คืนแล้ว {{ formatMoney(refundTotal) }} · ยังไม่ระบุ {{ formatMoney(refundLeft) }}</template>
             <template v-else-if="refundTotal">คืนครบตามยอดที่ช่วยออก</template>
             <template v-else>ไม่ใส่ก็ได้ ยอดที่ใส่จะเข้าบัญชีนั้นเป็นเงินได้คืน (ไม่นับเป็นรายรับ)</template>

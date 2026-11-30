@@ -4,15 +4,16 @@ import { accountCycles, type CycleRow } from '#shared/utils/history'
 import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatCycleShort, formatDay } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
-import { balanceOf, inCycle, involves, isCredit, pocketAmount, pocketBalance, pocketsOf, signedFor, summarize, touchesPocket, type Transaction } from '#shared/utils/stats'
+import { nettedCashback } from '#shared/utils/cashback'
+import { balanceOf, cardPayCover, inCycle, involves, isCash, isCredit, pocketAmount, pocketBalance, pocketOfTx, pocketsOf, refundsWhole, signedFor, summarize, touchesPocket, type Transaction } from '#shared/utils/stats'
 
-const { state, cycleSettings } = useStore()
+const { state, netTxs, cycleSettings } = useStore()
 const route = useRoute()
 const id = route.params.id as string
 
 const account = computed(() => state.accounts.find((a) => a.id === id))
 const bank = computed(() => bankById(account.value?.bankId ?? 'other'))
-const txs = computed(() => state.transactions.filter((t) => involves(t, id)))
+const txs = computed(() => netTxs.value.filter((t) => involves(t, id)))
 
 const tab = ref<'list' | 'stats'>(route.query.tab === 'stats' ? 'stats' : 'list')
 const cycleKey = ref(cycleOf(todayISO(), cycleSettings.value).key)
@@ -33,7 +34,7 @@ const breakdownType = ref<'expense' | 'income'>('expense')
 
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const history = computed(() =>
-  account.value ? accountCycles(account.value, state.transactions, cycleSettings.value, todayISO(), salaryIds.value) : [],
+  account.value ? accountCycles(account.value, netTxs.value, cycleSettings.value, todayISO(), salaryIds.value) : [],
 )
 // รอบก่อนเปิดบัญชีไม่มีข้อมูล แสดงเป็นศูนย์
 const row = computed<CycleRow>(
@@ -65,6 +66,16 @@ const pocketRows = computed(() =>
       })
     : [],
 )
+// แยกตามหมวดของกระเป๋าที่เลือก ('' = ทั้งหมด) แตะการ์ดกระเป๋าด้านบนแล้วเปลี่ยนตาม
+const breakdownPocket = ref('')
+watch(pocketFilter, (p) => (breakdownPocket.value = p))
+const breakdown = computed(() => {
+  const a = account.value
+  if (!a || !breakdownPocket.value) return row.value.summary
+  const list = cycleTxs.value.filter((t) => pocketOfTx(t, a) === breakdownPocket.value)
+  const sum = summarize(list, 0, id, salaryIds.value, cardPayCover(netTxs.value))
+  return isCash(a) ? refundsWhole(sum, list, id) : sum
+})
 const needPocket = computed(() => pockets.value.length > 0 && !pocketFilter.value)
 const inPocket = (t: Transaction) => !pocketFilter.value || !account.value || touchesPocket(t, account.value, pocketFilter.value)
 const shownTxs = computed(() =>
@@ -128,7 +139,8 @@ function pickCycle(key: string) {
           </div>
           <div v-else class="font-semibold text-income">✓ ชำระครบแล้ว</div>
         </section>
-        <NuxtLink v-if="credit" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
+        <!-- บิลสรุปวันที่ 25 จ่ายได้ตั้งแต่วันที่ 26 จนกว่าจะชำระครบ -->
+        <NuxtLink v-if="bill?.due" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
 
         <template v-if="pocketRows.length">
           <div class="section-title"><span>👛 กระเป๋าย่อย</span><span>แตะเพื่อดูเฉพาะกระเป๋า</span></div>
@@ -169,7 +181,7 @@ function pickCycle(key: string) {
         <template v-if="tab === 'list'">
           <CycleNav v-model="cycleKey" />
           <div class="h-2.5" />
-          <SummaryCard :row="row" :credit="credit" />
+          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" />
 
           <div class="section-title">
             <span>แยกตามหมวด</span>
@@ -185,7 +197,21 @@ function pickCycle(key: string) {
               </button>
             </span>
           </div>
-          <CategoryBreakdown :summary="row.summary" :type="breakdownType" />
+          <div v-if="pockets.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="แยกตามหมวดของกระเป๋า">
+            <button
+              v-for="p in [{ id: '', name: 'ทั้งหมด' }, ...pockets]"
+              :key="p.id"
+              type="button"
+              role="radio"
+              :aria-checked="breakdownPocket === p.id"
+              class="chip rounded-full border-2 px-3 py-1 text-sm"
+              :class="breakdownPocket === p.id ? 'border-accent bg-card font-semibold text-accent' : 'border-transparent bg-card-2'"
+              @click="breakdownPocket = p.id"
+            >
+              <template v-if="p.id">👛 </template>{{ p.name }}
+            </button>
+          </div>
+          <CategoryBreakdown :summary="breakdown" :type="breakdownType" />
         </template>
 
         <template v-else>

@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney, formatWeekday } from '#shared/utils/format'
-import { groupByDay, isCardFund, isCardPay, isPocketMove, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, type Transaction } from '#shared/utils/stats'
+import { groupByDay, isCardFund, isCardPay, isCash, isPocketMove, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
 const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
@@ -76,7 +76,8 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
   }
   const c = categoryById(t.type, t.category)
   if (t.accountId !== props.accountId && refundFor(t, props.accountId) > 0) {
-    const extra = refundExtraFor(t, props.accountId)
+    // เงินสดเป็นเงินได้คืนทั้งก้อน ไม่แยกส่วนเกินเป็นรายรับ
+    const extra = account.value && isCash(account.value) ? 0 : refundExtraFor(t, props.accountId)
     const sub = extra ? `เงินคืน ${formatMoney(refundFor(t, props.accountId) - extra)} + รายรับ ${formatMoney(extra)} · จาก` : 'เงินคืน / ช่วยออก · จาก'
     return { icon: '🤝', title: t.note ? `เงินคืน · ${t.note}` : 'เงินคืน', sub, peer: accountName(t.accountId), color: 'text-income' }
   }
@@ -103,6 +104,8 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
               <span>{{ view(t).sub }}</span>
               <span v-if="view(t).peer" class="truncate">{{ view(t).peer }}</span>
             </div>
+            <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
+            <FundInfo :tx="t" />
           </div>
           <b class="tabular-nums" :class="view(t).color">{{ formatMoney(amountOf(t).value, { sign: amountOf(t).sign }) }}</b>
         </NuxtLink>

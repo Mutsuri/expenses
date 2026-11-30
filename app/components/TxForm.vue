@@ -5,7 +5,7 @@ import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
 import { fundItemIds, fundStatementOf, withFundItems } from '#shared/utils/funding'
-import { isCardFund, isCardPay, isCash, isCredit, pocketsOf, resolvePocket, statementOfDate, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
+import { isCardFund, isCardPay, isCash, isCredit, isSplitPocket, joinPockets, pocketsOf, resolvePocket, statementOfDate, toPocketParts, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
 import { bankById } from '#shared/utils/banks'
 
 // toAccountId: ปลายทางการโอนเริ่มต้น (เช่น กดชำระบัตรจากหน้าบัตรเครดิต)
@@ -31,7 +31,16 @@ const accountId = ref(
 )
 const toAccountId = ref(props.initial?.toAccountId ?? props.toAccountId ?? '')
 const pocket = ref(props.initial?.pocket ?? '')
-const toPocket = ref(props.initial?.toPocket ?? '')
+const toPocket = ref(isSplitPocket(props.initial?.toPocket) ? '' : (props.initial?.toPocket ?? ''))
+// แบ่งเงินโอนเข้าหลายกระเป๋าในรายการเดียว
+const splitTo = ref(isSplitPocket(props.initial?.toPocket))
+const splitInputs = ref<Record<string, string>>(
+  Object.fromEntries(
+    splitTo.value
+      ? toPocketParts(props.initial!, state.accounts.find((a) => a.id === props.initial!.toAccountId) ?? {}).map((p) => [p.pocket, formatMoney(p.amount).replace(/,/g, '')])
+      : [],
+  ),
+)
 const date = ref(props.initial?.date ?? todayISO())
 const note = ref(props.initial?.note ?? '')
 const error = ref('')
@@ -63,6 +72,15 @@ watch(onCredit, (on) => {
 const targets = computed(() => state.accounts.filter((a) => a.id !== accountId.value || pocketsOf(a).length > 0))
 const accountPockets = computed(() => pocketsOf(state.accounts.find((a) => a.id === accountId.value)))
 const toPockets = computed(() => (type.value === 'transfer' ? pocketsOf(state.accounts.find((a) => a.id === toAccountId.value)) : []))
+const canSplitTo = computed(() => toPockets.value.length > 0 && !pocketMove.value)
+const splitParts = computed(() => toPockets.value.map((p) => ({ pocket: p.id, amount: parseMoney(splitInputs.value[p.id] ?? '') ?? 0 })).filter((p) => p.amount > 0))
+const splitSum = computed(() => splitParts.value.reduce((s, p) => s + p.amount, 0))
+const splitLeft = computed(() => (parseMoney(amount.value) ?? 0) - splitSum.value)
+function fillSplit(id: string) {
+  const left = splitLeft.value + (parseMoney(splitInputs.value[id] ?? '') ?? 0)
+  if (left > 0) splitInputs.value[id] = formatMoney(left).replace(/,/g, '')
+  error.value = ''
+}
 const pocketMove = computed(() => type.value === 'transfer' && toAccountId.value === accountId.value)
 const toCredit = computed(() => isCredit(state.accounts.find((a) => a.id === toAccountId.value) ?? { bankId: '' }))
 // ชำระบัตร: บิลที่จ่าย (แก้รายการเดิมที่จ่ายบัตรใบเดิมคงบิลเดิมไว้)
@@ -127,6 +145,24 @@ const refundKey = (accountId: string, pocketId?: string) => {
 const refundInputs = ref<Record<string, string>>(
   Object.fromEntries((props.initial?.refunds ?? []).map((r) => [refundKey(r.accountId, r.pocket), formatMoney(r.amount).replace(/,/g, '')])),
 )
+// เงินคืนของรายการบนบัตรที่ไม่ได้ไว้จ่ายบัตร (ปกติติ๊กไว้ให้)
+const refundNotForCard = ref(new Set((props.initial?.refunds ?? []).filter((r) => r.forCard === false).map((r) => refundKey(r.accountId, r.pocket))))
+// เงินคืนไว้จ่ายของรายการไหน ('' = รายการนี้) เลือกได้เฉพาะรายการในบิลเดียวกัน
+const refundItem = ref<Record<string, string>>(
+  Object.fromEntries((props.initial?.refunds ?? []).filter((r) => r.forItem).map((r) => [refundKey(r.accountId, r.pocket), r.forItem!])),
+)
+const refundItems = computed(() =>
+  onCredit.value
+    ? [...funding.value.items.values()]
+        .filter((i) => i.tx.id !== props.initial?.id && statementOfDate(i.tx.date) === statementOfDate(date.value))
+        .map((i) => ({ id: i.tx.id, name: `${i.tx.note || categoryById('expense', i.tx.category).name} · ${formatMoney(i.tx.amount)}` }))
+    : [],
+)
+function toggleForCard(key: string) {
+  const next = new Set(refundNotForCard.value)
+  if (!next.delete(key)) next.add(key)
+  refundNotForCard.value = next
+}
 const refundRows = computed(() =>
   cashAccounts.value.flatMap((a) => {
     const name = a.name || bankById(a.bankId).name
@@ -203,18 +239,22 @@ function submit() {
   if (back && !props.initial && !amount.value.trim() && !installment.value && !split.value) {
     return emit('save', { type: 'income', amount: back, category: CASHBACK, accountId: accountId.value, date: date.value, note: note.value.trim() })
   }
+  const splitting = canSplitTo.value && splitTo.value
+  // แบ่งกระเป๋าโดยไม่ใส่ยอดรวม: ใช้ผลรวมที่แบ่ง
+  if (splitting && !amount.value.trim() && splitSum.value) amount.value = formatMoney(splitSum.value).replace(/,/g, '')
   const value = parseMoney(amount.value)
   if (!value) return (error.value = 'ใส่จำนวนเงิน')
   if (!accountId.value) return (error.value = 'เลือกบัญชี')
   if (type.value === 'transfer') {
     if (!toAccountId.value || !targets.value.some((a) => a.id === toAccountId.value)) return (error.value = 'เลือกบัญชีปลายทาง')
     if (pocketMove.value && toPocket.value === pocket.value) return (error.value = 'เลือกกระเป๋าปลายทางให้ต่างจากต้นทาง')
+    if (splitting && splitLeft.value) return (error.value = `แบ่งเข้ากระเป๋า${splitLeft.value > 0 ? 'ขาด' : 'เกิน'} ${formatMoney(Math.abs(splitLeft.value))}`)
     const category = pocketMove.value ? 'transfer' : toCredit.value ? payCategory.value : forCard.value && creditAccounts.value.length ? withFundItems(fundCategory.value, fundChosen.value.map((i) => i.id)) : 'transfer'
     return emit('save', {
       type: 'transfer', amount: value, category, accountId: accountId.value, toAccountId: toAccountId.value,
       date: date.value, note: note.value.trim(), shared: undefined, refunds: undefined,
       pocket: accountPockets.value.length ? pocket.value : undefined,
-      toPocket: toPockets.value.length ? toPocket.value : undefined,
+      toPocket: !toPockets.value.length ? undefined : splitting ? (splitParts.value.length > 1 ? joinPockets(splitParts.value) : splitParts.value[0]!.pocket) : toPocket.value,
     })
   }
   if (canInstall.value && installment.value && value < months.value) return (error.value = 'ยอดน้อยเกินกว่าจะแบ่งงวด')
@@ -232,7 +272,12 @@ function submit() {
       if (!text) continue
       const v = parseMoney(text)
       if (v === null) return (error.value = 'ยอดเงินคืนไม่ถูกต้อง')
-      if (v > 0) refunds.push(r.pocket ? { accountId: r.accountId, pocket: r.pocket, amount: v } : { accountId: r.accountId, amount: v })
+      if (v > 0) {
+        const r2: Refund = r.pocket ? { accountId: r.accountId, pocket: r.pocket, amount: v } : { accountId: r.accountId, amount: v }
+        if (onCredit.value && !isCash(r) && refundNotForCard.value.has(r.key)) r2.forCard = false
+        else if (onCredit.value && !isCash(r) && refundItems.value.some((i) => i.id === refundItem.value[r.key])) r2.forItem = refundItem.value[r.key]
+        refunds.push(r2)
+      }
     }
   }
   // toAccountId: undefined ล้างค่าเดิมเมื่อแก้รายการโอนเป็นรายรับ/รายจ่าย
@@ -317,7 +362,7 @@ function submit() {
       <div v-if="type === 'transfer'" class="field">
         <span>ไปบัญชี</span>
         <AccountPicker v-model="toAccountId" :accounts="targets" />
-        <div v-if="toPockets.length" class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="กระเป๋าปลายทาง">
+        <div v-if="toPockets.length && !(canSplitTo && splitTo)" class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="กระเป๋าปลายทาง">
           <button
             v-for="p in toPockets"
             :key="p.id"
@@ -331,6 +376,31 @@ function submit() {
           >
             👛 {{ p.name }}
           </button>
+        </div>
+        <div v-if="canSplitTo" class="mt-2.5">
+          <label class="flex cursor-pointer items-center gap-2.5">
+            <input v-model="splitTo" type="checkbox" class="size-[22px] flex-none accent-accent" @change="error = ''">
+            <b>แบ่งเข้าหลายกระเป๋า</b>
+          </label>
+          <template v-if="splitTo">
+            <div class="mt-2 divide-y divide-line rounded-xl bg-card-2 px-3">
+              <div v-for="p in toPockets" :key="p.id" class="flex items-center gap-2 py-2">
+                <span class="min-w-0 flex-1 truncate text-sm">👛 {{ p.name }}</span>
+                <button v-if="splitLeft > 0 && !splitInputs[p.id]" type="button" class="flex-none text-[13px] text-accent" @click="fillSplit(p.id)">ใส่ที่เหลือ</button>
+                <input
+                  v-model="splitInputs[p.id]"
+                  class="w-24 flex-none rounded-lg bg-card px-2 py-1 text-right tabular-nums outline-none"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  :aria-label="`แบ่งเข้า ${p.name}`"
+                  @input="error = ''"
+                >
+              </div>
+            </div>
+            <p v-if="amount.trim() && splitLeft" class="mx-1 mt-1.5 text-[13px] tabular-nums" :class="splitLeft > 0 ? 'text-muted' : 'text-expense'">
+              {{ splitLeft > 0 ? 'ยังไม่แบ่ง' : 'แบ่งเกิน' }} {{ formatMoney(Math.abs(splitLeft)) }}
+            </p>
+          </template>
         </div>
         <p v-if="pocketMove" class="mx-1 mt-1.5 text-[13px] text-muted">ย้ายเงินระหว่างกระเป๋าในบัญชีเดียวกัน ยอดบัญชีไม่เปลี่ยน ไม่นับเป็นรายรับหรือรายจ่าย</p>
         <p v-else-if="toCredit" class="mx-1 mt-1.5 text-[13px] text-muted">
@@ -435,18 +505,35 @@ function submit() {
           </p>
           <div class="mx-1 mt-3 mb-1.5 text-[13px] text-muted">คืนเข้าบัญชี (แบ่งได้หลายบัญชี)</div>
           <div class="divide-y divide-line rounded-xl bg-card-2 px-3">
-            <div v-for="r in refundRows" :key="r.key" class="flex items-center gap-2 py-2">
-              <BankLogo :bank-id="r.bankId" :size="24" />
-              <span class="min-w-0 flex-1 truncate text-sm">{{ r.label }}</span>
-              <button v-if="refundLeft > 0 && !refundInputs[r.key]" type="button" class="flex-none text-[13px] text-accent" @click="fillRefund(r.key)">ใส่ที่เหลือ</button>
-              <input
-                v-model="refundInputs[r.key]"
-                class="w-24 flex-none rounded-lg bg-card px-2 py-1 text-right tabular-nums outline-none"
-                inputmode="decimal"
-                placeholder="0.00"
-                :aria-label="`เงินคืนเข้า ${r.label}`"
-                @input="error = ''"
-              >
+            <div v-for="r in refundRows" :key="r.key" class="py-2">
+              <div class="flex items-center gap-2">
+                <BankLogo :bank-id="r.bankId" :size="24" />
+                <span class="min-w-0 flex-1 truncate text-sm">{{ r.label }}</span>
+                <button v-if="refundLeft > 0 && !refundInputs[r.key]" type="button" class="flex-none text-[13px] text-accent" @click="fillRefund(r.key)">ใส่ที่เหลือ</button>
+                <input
+                  v-model="refundInputs[r.key]"
+                  class="w-24 flex-none rounded-lg bg-card px-2 py-1 text-right tabular-nums outline-none"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  :aria-label="`เงินคืนเข้า ${r.label}`"
+                  @input="error = ''"
+                >
+              </div>
+              <label v-if="onCredit && !isCash(r) && refundInputs[r.key]?.trim()" class="mt-1.5 flex cursor-pointer items-center gap-2 pl-8 text-[13px]">
+                <input type="checkbox" class="size-[18px] flex-none accent-accent" :checked="!refundNotForCard.has(r.key)" @change="toggleForCard(r.key)">
+                โอนไปจ่ายบัตรเครดิต
+              </label>
+              <label v-if="onCredit && !isCash(r) && refundInputs[r.key]?.trim() && !refundNotForCard.has(r.key)" class="mt-1.5 flex items-center gap-2 pl-8 text-[13px]">
+                <span class="flex-none text-muted">จ่ายของ</span>
+                <select
+                  class="min-w-0 flex-1 rounded-lg bg-card px-2 py-1 outline-none"
+                  :value="refundItem[r.key] ?? ''"
+                  @change="refundItem[r.key] = ($event.target as HTMLSelectElement).value"
+                >
+                  <option value="">{{ note.trim() || 'รายการนี้' }}</option>
+                  <option v-for="i in refundItems" :key="i.id" :value="i.id">{{ i.name }}</option>
+                </select>
+              </label>
             </div>
           </div>
           <p class="mx-1 mt-1.5 text-[13px]" :class="refundLeft < 0 ? 'font-semibold text-income' : 'text-muted'">

@@ -1,4 +1,4 @@
-import { CARD_FUND, CARD_PAY, REIMBURSE, TRANSFER_OUT, type TxType } from './categories'
+import { CARD_FUND, CARD_PAY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from './categories'
 import type { Cycle } from './cycle'
 
 export interface Account {
@@ -43,6 +43,7 @@ export interface Transaction {
   /** CashBack ที่หักออกจาก amount แล้ว: มีเฉพาะรายการที่ผ่าน netCashback ใช้แสดงผล ไม่บันทึก */
   cashback?: number
   pocket?: string
+  /** กระเป๋าปลายทางการโอน หรือแบ่งหลายกระเป๋า '<กระเป๋า>=<สตางค์>,<กระเป๋า>=<สตางค์>' */
   toPocket?: string
   createdAt: number
   updatedAt: number
@@ -52,6 +53,10 @@ export interface Refund {
   accountId: string
   pocket?: string
   amount: number
+  /** เงินคืนของรายการบนบัตร: ไว้จ่ายบัตรไหม (ไม่ระบุ = ใช่) */
+  forCard?: boolean
+  /** ไว้จ่ายของรายการบนบัตรอื่น (ไม่ระบุ = รายการที่ได้เงินคืนนี้) */
+  forItem?: string
 }
 
 export const pocketsOf = (a?: Pick<Account, 'pockets'>): Pocket[] => (a?.pockets && a.pockets.length >= 2 ? a.pockets : [])
@@ -62,12 +67,28 @@ export function resolvePocket(account: Pick<Account, 'pockets'>, pocket?: string
   return list.some((p) => p.id === pocket) ? pocket! : (list.find((p) => p.main) ?? list[0]!).id
 }
 
+export const isSplitPocket = (toPocket?: string) => !!toPocket?.includes('=')
+export const joinPockets = (parts: { pocket: string; amount: number }[]) => parts.map((p) => `${p.pocket}=${p.amount}`).join(',')
+
+/** เงินโอนเข้าบัญชีนี้ลงกระเป๋าไหนเท่าไร (รวมกันเท่ายอดโอนเสมอ ส่วนที่ไม่ลงตัวอยู่กระเป๋าแรก) */
+export function toPocketParts(t: Pick<Transaction, 'amount' | 'toPocket'>, account: Pick<Account, 'pockets'>): { pocket: string; amount: number }[] {
+  if (!isSplitPocket(t.toPocket)) return [{ pocket: resolvePocket(account, t.toPocket), amount: t.amount }]
+  const parts = t.toPocket!.split(',').map((x) => {
+    const [pocket, amount] = x.split('=')
+    return { pocket: resolvePocket(account, pocket), amount: Number(amount) || 0 }
+  })
+  parts[0]!.amount += t.amount - parts.reduce((s, p) => s + p.amount, 0)
+  return parts
+}
+const toPocketAmount = (t: Transaction, account: Account, pocketId: string) =>
+  toPocketParts(t, account).reduce((s, p) => (p.pocket === pocketId ? s + p.amount : s), 0)
+
 export function pocketAmount(t: Transaction, account: Account, pocketId: string): number {
   const at = (p?: string) => resolvePocket(account, p) === pocketId
   if (t.type === 'transfer') {
     let v = 0
     if (t.accountId === account.id && at(t.pocket)) v -= t.amount
-    if (t.toAccountId === account.id && at(t.toPocket)) v += t.amount
+    if (t.toAccountId === account.id) v += toPocketAmount(t, account, pocketId)
     return v
   }
   let v = t.accountId === account.id && at(t.pocket) ? (t.type === 'income' ? t.amount : -t.amount) : 0
@@ -78,7 +99,7 @@ export function pocketAmount(t: Transaction, account: Account, pocketId: string)
 export function touchesPocket(t: Transaction, account: Account, pocketId: string): boolean {
   const at = (p?: string) => resolvePocket(account, p) === pocketId
   if (t.accountId === account.id && at(t.pocket)) return true
-  if (t.type === 'transfer') return t.toAccountId === account.id && at(t.toPocket)
+  if (t.type === 'transfer') return t.toAccountId === account.id && toPocketAmount(t, account, pocketId) !== 0
   return t.type === 'expense' && !!t.refunds?.some((r) => r.accountId === account.id && at(r.pocket))
 }
 
@@ -96,6 +117,9 @@ export const ownAmount = (t: Pick<Transaction, 'type' | 'amount' | 'shared'>) =>
 
 export const refundIn = (t: Transaction, ids: ReadonlySet<string>) =>
   t.type === 'expense' ? (t.refunds ?? []).reduce((s, r) => (ids.has(r.accountId) ? s + r.amount : s), 0) : 0
+
+/** เฉพาะเงินคืนที่ไว้จ่ายบัตร */
+export const cardRefunds = (t: Transaction): Transaction => ({ ...t, refunds: t.refunds?.filter((r) => r.forCard !== false) })
 
 export const refundFor = (t: Transaction, accountId: string) => refundIn(t, new Set([accountId]))
 
@@ -162,7 +186,7 @@ export interface CycleSummary {
   closing: number
   /** บัตรเครดิตได้รับชำระ (ไม่ใช่รายรับของบัตร) ฝั่งบัญชีที่จ่ายนับเป็นรายจ่ายหมวดชำระบัตรแทน */
   cardPay: number
-  /** เงินโอนเข้า − ออกระหว่างบัญชีของตัวเอง ไม่นับเป็นรายรับ/รายจ่าย แต่ทำให้ยอดคงเหลือเปลี่ยน */
+  /** เงินเข้า − ออกที่ไม่นับเป็นรายรับ/รายจ่าย (ช่วยออก/ได้คืน) แต่ทำให้ยอดคงเหลือเปลี่ยน */
   moved: number
   refunded: number
   byCategory: { type: TxType; category: string; amount: number }[]
@@ -222,9 +246,8 @@ export function inCycle(txs: Transaction[], c: Pick<Cycle, 'start' | 'end'>): Tr
 
 /**
  * สรุปรายการ ถ้าใส่ accountId จะคิดการโอนจากมุมของบัญชีนั้น:
- * โอนระหว่างบัญชีไม่นับเป็นรายรับ/รายจ่าย (เก็บใน moved) ยกเว้นรับโอนจากบัญชีรับเงินเดือน = รายรับหมวด 'salary'
- * โอนออกจากบัญชีรับเงินเดือน = รายจ่ายของบัญชีเงินเดือน
- * และชำระบัตร/โอนไปจ่ายบัตร = รายจ่ายของบัญชีที่จ่าย (บัญชีที่รับไว้จ่ายบัตร = รายรับ)
+ * โอนออก/ชำระบัตร/โอนไปจ่ายบัตร = รายจ่าย, รับโอน = รายรับ (จากบัญชีรับเงินเดือน = หมวด 'salary')
+ * ย้ายระหว่างกระเป๋าในบัญชีเดียวกันไม่นับ, moved = ส่วนที่คนอื่นช่วยออก (เงินเข้า-ออกที่ไม่ใช่รายรับ/รายจ่าย)
  */
 export function summarize(
   txs: Transaction[],
@@ -270,12 +293,14 @@ export function summarize(
       } else if (isCardFund(t) && t.toAccountId === accountId) {
         income += t.amount
         addCat('income', CARD_FUND, t.amount)
-      } else if (t.accountId === accountId && salaryIds.has(accountId)) {
-        // บัญชีเงินเดือนจ่ายออกไปบัญชีอื่น (ฝั่งที่รับนับเป็นเงินเดือน) ภาพรวมไม่รวมบัญชีเงินเดือนจึงไม่นับซ้ำ
+      } else if (t.accountId === accountId) {
+        // โอนระหว่างบัญชี: เป็นรายจ่ายของบัญชีที่โอนและรายรับของบัญชีที่รับ (ภาพรวมไม่นับ เพราะเป็นเงินของตัวเอง)
         expense += t.amount
         addCat('expense', TRANSFER_OUT, t.amount)
-      } else if (t.accountId === accountId) moved -= t.amount
-      else if (t.toAccountId === accountId) moved += t.amount
+      } else if (t.toAccountId === accountId) {
+        income += t.amount
+        addCat('income', TRANSFER_IN, t.amount)
+      }
       continue
     }
     if (accountId && t.accountId !== accountId) {
@@ -387,7 +412,7 @@ export function sharedPending(txs: Transaction[], cardIds: ReadonlySet<string>):
 }
 
 /**
- * เงินในบัญชีภาพรวมที่กันไว้จ่ายบัตรแล้ว: โอนที่ติ๊ก "โอนไปจ่ายบัตรเครดิต" + ช่วยออกของรายการบนบัตรที่คืนเข้าบัญชี − ที่จ่ายบิลไปแล้ว
+ * เงินในบัญชีภาพรวมที่กันไว้จ่ายบัตรแล้ว: โอนที่ติ๊ก "โอนไปจ่ายบัตรเครดิต" + ช่วยออกของรายการบนบัตรที่คืนเข้าบัญชี (ที่ติ๊กไว้จ่ายบัตร) − ที่จ่ายบิลไปแล้ว
  * คิดทีละบิล ไม่เกินยอดที่บิลนั้นยังค้าง (โอนเผื่อไว้เกินบิล ส่วนเกินเป็นเงินใช้ได้ตามปกติ)
  */
 export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardIds: ReadonlySet<string>): number {
@@ -407,17 +432,94 @@ export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardId
     } else if (t.type !== 'transfer' && cardIds.has(t.accountId)) {
       const b = bill(statementOfDate(t.date))
       b.due += t.type === 'expense' ? t.amount : -t.amount
-      b.kept += refundIn(t, ids) - refundExtraIn(t, ids)
+      const kept = cardRefunds(t)
+      b.kept += refundIn(kept, ids) - refundExtraIn(kept, ids)
     }
   }
   return [...bills.values()].reduce((sum, b) => sum + Math.max(0, Math.min(b.kept, b.due)), 0)
 }
 
-/** กระเป๋าที่รายการนี้นับหมวด: แต่ละรายการอยู่กระเป๋าเดียว รวมทุกกระเป๋าจึงเท่ากับทั้งบัญชี */
-export function pocketOfTx(t: Transaction, account: Account): string {
-  if (t.accountId === account.id) return resolvePocket(account, t.pocket)
-  if (t.toAccountId === account.id) return resolvePocket(account, t.toPocket)
-  return resolvePocket(account, t.refunds?.find((r) => r.accountId === account.id)?.pocket)
+/** รายการในมุมของกระเป๋าเดียว (null = ไม่อยู่กระเป๋านี้): โอนที่แบ่งหลายกระเป๋าเหลือเฉพาะส่วนของกระเป๋านี้ รวมทุกกระเป๋าเท่ากับทั้งบัญชี */
+export function txInPocket(t: Transaction, account: Account, pocketId: string): Transaction | null {
+  const at = (p?: string) => resolvePocket(account, p) === pocketId
+  if (t.accountId === account.id) return at(t.pocket) ? t : null
+  if (t.toAccountId === account.id) {
+    const amount = toPocketAmount(t, account, pocketId)
+    return amount ? (amount === t.amount ? t : { ...t, amount }) : null
+  }
+  return at(t.refunds?.find((r) => r.accountId === account.id)?.pocket) ? t : null
+}
+
+type Span = Pick<Cycle, 'start' | 'end'>
+
+/**
+ * โอนออกที่ใช้เงินเหลือของเดือนที่แล้ว: บัญชีใช้เงินยกมาก่อนตามลำดับวัน (บัญชีเงินเดือนกับบัตรเครดิตไม่คิด)
+ * ฝั่งที่รับนับเป็นรายรับ "จากเดือนที่แล้ว" ฝั่งที่โอนไม่นับเป็นรายจ่าย เพราะเงินยกมาไม่ได้นับเป็นรายรับ
+ */
+export function carrySpent(sender: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>): { tx: Transaction; amount: number }[] {
+  if (salaryIds.has(sender.id) || isCredit(sender)) return []
+  const mine = txs.filter((t) => involves(t, sender.id))
+  let left = Math.max(0, carriedIn([sender], mine, c.start))
+  const found: { tx: Transaction; amount: number }[] = []
+  const outs = inCycle(mine, c)
+    .filter((t) => t.accountId === sender.id && signedFor(t, sender.id) < 0)
+    .sort((a, b) => (a.date === b.date ? a.createdAt - b.createdAt : a.date < b.date ? -1 : 1))
+  for (const t of outs) {
+    const used = Math.min(left, -signedFor(t, sender.id))
+    left -= used
+    if (used && t.type === 'transfer' && !isCardFund(t) && !isCardPay(t)) found.push({ tx: t, amount: used })
+  }
+  return found
+}
+
+/** เงินที่บัญชีนี้รับโอนมาจากเงินเหลือเดือนที่แล้วของบัญชีอื่น */
+export const carryTransfers = (account: Account, accounts: readonly Account[], txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>): { tx: Transaction; amount: number }[] =>
+  accounts.filter((a) => a.id !== account.id).flatMap((a) => carrySpent(a, txs, c, salaryIds)).filter((x) => x.tx.toAccountId === account.id)
+export const receivedFromCarry = (...args: Parameters<typeof carryTransfers>): number => carryTransfers(...args).reduce((s, x) => s + x.amount, 0)
+
+/**
+ * สรุปรอบของบัญชีเดียวสำหรับแสดงผล: เงินสดนับเงินได้คืนทั้งก้อน และโอนออกจากเงินเดือนที่แล้วไม่เป็นรายจ่าย
+ * list = รายการในรอบ (ใส่เมื่อดูเฉพาะบางกระเป๋า)
+ */
+export function accountSummary(account: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>, cover?: Cover, list?: Transaction[]): CycleSummary {
+  const mine = txs.filter((t) => involves(t, account.id))
+  const shown = list ?? inCycle(mine, c)
+  const base = summarize(shown, 0, account.id, salaryIds, cover)
+  const s = isCash(account) ? refundsWhole(base, shown, account.id) : base
+  const ids = new Set(shown.map((t) => t.id))
+  const sent = carrySpent(account, mine, c, salaryIds).reduce((sum, x) => (ids.has(x.tx.id) ? sum + x.amount : sum), 0)
+  if (!sent) return s
+  const byCategory = s.byCategory
+    .map((k) => (k.type === 'expense' && k.category === TRANSFER_OUT ? { ...k, amount: k.amount - sent } : k))
+    .filter((k) => k.amount)
+  return { ...s, expense: s.expense - sent, net: s.net + sent, moved: s.moved - sent, byCategory }
+}
+
+/**
+ * ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ: carry = เงินเดือนที่แล้วที่ยังอยู่ในบัญชี (ไม่รวมที่โอนออกไปแล้ว),
+ * advance = เงินที่ออกแทนคนอื่น (จ่ายเต็ม แต่รายจ่ายนับเฉพาะส่วนตัวเอง)
+ * carry + รับ + ได้คืน − จ่าย − advance = คงเหลือ / บัญชีเงินเดือนและบัตรเครดิตไม่คิด
+ */
+export function accountRest(account: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>, s: CycleSummary): { carry: number; advance: number } {
+  if (salaryIds.has(account.id) || isCredit(account)) return { carry: 0, advance: 0 }
+  const mine = txs.filter((t) => involves(t, account.id))
+  const sent = carrySpent(account, mine, c, salaryIds).reduce((sum, x) => sum + x.amount, 0)
+  return { carry: carriedIn([account], mine, c.start) - sent, advance: s.refunded - s.moved - sent }
+}
+
+/** เงินสดที่เหลือจากเดือนที่แล้ว แสดงรวมในรับของเงินสด (บัญชีอื่นนับเฉพาะก้อนที่โอนมา) */
+export const cashCarry = (account: Account, txs: Transaction[], start: string): number =>
+  isCash(account) ? carriedIn([account], txs.filter((t) => involves(t, account.id)), start) : 0
+
+/** หมวดของรายการเมื่อมองจากบัญชีเดียว (null = ไม่นับ) ตรงกับที่ summarize ใช้ ไว้ขยายดูรายการในหมวด */
+export function accountCategoryOf(t: Transaction, accountId: string, salaryIds: ReadonlySet<string> = new Set()): { type: TxType; category: string } | null {
+  const out = t.accountId === accountId
+  if (t.type !== 'transfer') return out && !isReimburse(t) ? { type: t.type, category: t.category } : null
+  if (isPocketMove(t) || (!out && t.toAccountId !== accountId)) return null
+  if (isCardPay(t)) return out ? { type: 'expense', category: CARD_PAY } : null
+  if (!out && salaryIds.has(t.accountId)) return { type: 'income', category: 'salary' }
+  if (isCardFund(t)) return { type: out ? 'expense' : 'income', category: CARD_FUND }
+  return out ? { type: 'expense', category: TRANSFER_OUT } : { type: 'income', category: TRANSFER_IN }
 }
 
 /** เงินโอนไปจ่ายบัตรที่อยู่ในรายรับ/รายจ่ายของบัญชี (ไว้แสดงแยกเป็นยอดของตัวเอง) */
@@ -441,7 +543,7 @@ export function groupByDay(txs: Transaction[], accountId: string): { date: strin
 
 export interface AccountOverview {
   account: Account
-  /** รับ/จ่ายของบัญชีนี้ในรอบ (ไม่นับเงินโอนระหว่างบัญชี) */
+  /** รับ/จ่ายของบัญชีนี้ในรอบ (รวมเงินโอนเข้า-ออก) */
   summary: CycleSummary
 }
 
@@ -510,7 +612,7 @@ export function summarizeGroup(
 
 /**
  * ภาพรวมของบัญชีที่ส่งมา ในรอบเดียวกัน
- * แต่ละบัญชีไม่นับเงินโอนระหว่างบัญชี ส่วนยอดรวมไม่นับการโอนกันเองระหว่างบัญชีในกลุ่ม
+ * แต่ละบัญชีนับเงินโอนเข้า-ออก ส่วนยอดรวมไม่นับการโอนกันเองระหว่างบัญชีในกลุ่ม
  */
 export function overview(
   accounts: Account[],
@@ -522,7 +624,7 @@ export function overview(
   const cover = cardPayCover(txs)
   const rows = accounts.map((account) => {
     const mine = txs.filter((t) => involves(t, account.id))
-    return { account, summary: summarize(inCycle(mine, c), balanceOf(account, mine, c.end), account.id, salaryIds, cover) }
+    return { account, summary: { ...accountSummary(account, mine, c, salaryIds, cover), closing: balanceOf(account, mine, c.end) } }
   })
   const totalClosing = rows.reduce((s, r) => s + r.summary.closing, 0)
   const ids = new Set(accounts.map((a) => a.id))

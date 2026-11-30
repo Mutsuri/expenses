@@ -4,8 +4,9 @@ import { accountCycles, type CycleRow } from '#shared/utils/history'
 import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatCycleShort, formatDay } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
+import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { balanceOf, cardPayCover, inCycle, involves, isCash, isCredit, pocketAmount, pocketBalance, pocketOfTx, pocketsOf, refundsWhole, signedFor, summarize, touchesPocket, type Transaction } from '#shared/utils/stats'
+import { accountCategoryOf, accountSummary, balanceOf, carrySpent, cashCarry, EXTRA_INCOME, cardPayCover, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, receivedFromCarry, refundExtraFor, refundFor, signedFor, summarize, touchesPocket, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, cycleSettings } = useStore()
 const route = useRoute()
@@ -30,7 +31,6 @@ const periodSummary = computed(() =>
   bill.value ? summarize(inCycle(txs.value, { start: bill.value.periodStart, end: todayISO() }), 0, id) : null,
 )
 const cycleTxs = computed(() => inCycle(txs.value, cycle.value))
-const breakdownType = ref<'expense' | 'income'>('expense')
 
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const history = computed(() =>
@@ -46,6 +46,25 @@ const row = computed<CycleRow>(
       summary: summarize([], 0),
     },
 )
+
+// เงินสดที่เหลือจากเดือนที่แล้ว นับรวมในรายรับของเงินสด
+const carry = computed(() => (account.value ? cashCarry(account.value as Account, txs.value, cycle.value.start) : 0))
+// รายรับมาจากไหน: เงินเดือน / เงินเหลือเดือนที่แล้วที่โอนมา / โอนอื่น / รับไว้จ่ายบัตร / อื่น ๆ (มีอย่างเดียวไม่ต้องแจกแจง)
+const incomeParts = computed(() => {
+  const a = account.value
+  if (!a || credit.value) return []
+  const s = row.value.summary
+  const of = (category: string) => s.byCategory.find((c) => c.type === 'income' && c.category === category)?.amount ?? 0
+  const last = receivedFromCarry(a, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value)
+  const parts = [
+    { label: 'จากเดือนที่แล้ว', value: last + carry.value },
+    { label: 'เงินเดือน', value: of('salary') },
+    { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
+    { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
+  ]
+  const list = [...parts, { label: 'อื่น ๆ', value: s.income + carry.value - parts.reduce((sum, p) => sum + p.value, 0) }].filter((p) => p.value)
+  return list.length > 1 || list.some((p) => p.label !== 'เงินเดือน' && p.label !== 'อื่น ๆ') ? list : []
+})
 
 // ตัวกรองรายการ: รับ/จ่าย มองจากบัญชีนี้ (โอนเข้า = รับ, โอนออก = จ่าย)
 const filterDir = ref<'all' | 'income' | 'expense'>('all')
@@ -66,22 +85,87 @@ const pocketRows = computed(() =>
       })
     : [],
 )
-// แยกตามหมวดของกระเป๋าที่เลือก ('' = ทั้งหมด) แตะการ์ดกระเป๋าด้านบนแล้วเปลี่ยนตาม
-const breakdownPocket = ref('')
-watch(pocketFilter, (p) => (breakdownPocket.value = p))
+// การ์ดแรก = ทุกกระเป๋า (ย้ายระหว่างกระเป๋าหักล้างกันในบัญชี จึงรวมเงินเข้า-ออกจากรายการ ไม่ใช่จากกระเป๋า)
+const pocketCards = computed(() => {
+  if (!pocketRows.value.length) return []
+  let income = 0
+  let expense = 0
+  for (const t of cycleTxs.value) {
+    const v = signedFor(t, id)
+    if (v > 0) income += v
+    else expense -= v
+  }
+  return [{ id: '', name: 'ทุกกระเป๋า', balance: balance.value, income, expense }, ...pocketRows.value]
+})
+// รายการดูได้สองแบบ ตัวกรองรับ/จ่ายและกระเป๋าใช้ร่วมกัน
+const view = ref<'day' | 'category'>('day')
+const cover = computed(() => cardPayCover(netTxs.value))
+const pocketTxs = computed(() => {
+  const a = account.value
+  return a && pocketFilter.value ? cycleTxs.value.flatMap((t) => txInPocket(t, a, pocketFilter.value) ?? []) : cycleTxs.value
+})
 const breakdown = computed(() => {
   const a = account.value
-  if (!a || !breakdownPocket.value) return row.value.summary
-  const list = cycleTxs.value.filter((t) => pocketOfTx(t, a) === breakdownPocket.value)
-  const sum = summarize(list, 0, id, salaryIds.value, cardPayCover(netTxs.value))
-  return isCash(a) ? refundsWhole(sum, list, id) : sum
+  if (!a || !pocketFilter.value) return row.value.summary
+  return accountSummary(a as Account, txs.value, cycle.value, salaryIds.value, cover.value, pocketTxs.value)
 })
-const needPocket = computed(() => pockets.value.length > 0 && !pocketFilter.value)
+// หมวดรวมเงินได้คืนและชำระบัตรที่บัตรได้รับด้วย ให้ครบทุกรายการเหมือนดูตามวัน (ไม่ได้นับเป็นรายรับ)
+const categoryGroups = computed(() =>
+  ([{ type: 'income', label: 'รับ' }, { type: 'expense', label: 'จ่าย' }] as const)
+    .filter((g) => filterDir.value === 'all' || filterDir.value === g.type)
+    .map((g) => {
+      const s = breakdown.value
+      const byCategory = s.byCategory.filter((c) => c.type === g.type)
+      if (g.type === 'income') {
+        if (carry.value > 0) byCategory.push({ type: 'income', category: CARRY, amount: carry.value })
+        if (s.refunded) byCategory.push({ type: 'income', category: REIMBURSE, amount: s.refunded })
+        if (s.cardPay) byCategory.push({ type: 'income', category: CARD_PAY, amount: s.cardPay })
+        byCategory.sort((a, b) => b.amount - a.amount)
+      }
+      return { ...g, summary: { ...s, byCategory }, total: byCategory.reduce((sum, c) => sum + c.amount, 0) }
+    })
+    .filter((g) => g.summary.byCategory.length),
+)
+// โอนออกที่ใช้เงินเดือนที่แล้ว ไม่อยู่ในหมวดโอนออก
+const spentCarry = computed(() => new Map(account.value ? carrySpent(account.value as Account, txs.value, cycle.value, salaryIds.value).map((x) => [x.tx.id, x.amount]) : []))
+const refundExtra = (t: Transaction) => (account.value && isCash(account.value) ? 0 : refundExtraFor(t, id))
+const refundBack = (t: Transaction) => (isReimburse(t) && t.accountId === id ? t.amount : refundFor(t, id) - refundExtra(t))
+const categoryItems = computed(() => (type: TxType, category: string) =>
+  pocketTxs.value.filter((t) => {
+    if (type === 'income' && category === REIMBURSE) return refundBack(t) > 0
+    if (type === 'income' && category === CARD_PAY) return isCardPay(t) && t.toAccountId === id
+    if (type === 'income' && category === EXTRA_INCOME && refundExtra(t) > 0) return true
+    if (category === TRANSFER_OUT && (spentCarry.value.get(t.id) ?? 0) >= t.amount) return false
+    const c = accountCategoryOf(t, id, salaryIds.value)
+    return c?.type === type && c.category === category
+  }),
+)
+// จำนวนที่ต่างจากยอดของรายการ: ส่วนที่ได้คืน/ส่วนเกินจากคนช่วยออก
+function itemAmount(t: Transaction, category: string): number | undefined {
+  if (category === REIMBURSE) return refundBack(t)
+  if (category === TRANSFER_OUT && spentCarry.value.has(t.id)) return t.amount - spentCarry.value.get(t.id)!
+  if (category === EXTRA_INCOME && refundExtra(t) > 0) return refundExtra(t)
+}
 const inPocket = (t: Transaction) => !pocketFilter.value || !account.value || touchesPocket(t, account.value, pocketFilter.value)
 const shownTxs = computed(() =>
   cycleTxs.value.filter((t) => inPocket(t) && (filterDir.value === 'all' || dirOf(t) === filterDir.value)),
 )
 const filtering = computed(() => filterDir.value !== 'all' || !!pocketFilter.value)
+
+const LIST_TOGGLES = [
+  {
+    label: 'มุมมอง',
+    options: [{ key: 'day', label: 'ตามวัน' }, { key: 'category', label: 'ตามหมวด' }],
+    value: () => view.value as string,
+    set: (k: string) => (view.value = k as typeof view.value),
+  },
+  {
+    label: 'รับหรือจ่าย',
+    options: [{ key: 'all', label: 'ทั้งหมด' }, { key: 'income', label: 'รับ' }, { key: 'expense', label: 'จ่าย' }],
+    value: () => filterDir.value as string,
+    set: (k: string) => (filterDir.value = k as typeof filterDir.value),
+  },
+]
 
 // PC: กด N เพื่อจดรายการ
 const router = useRouter()
@@ -142,30 +226,6 @@ function pickCycle(key: string) {
         <!-- บิลสรุปวันที่ 25 จ่ายได้ตั้งแต่วันที่ 26 จนกว่าจะชำระครบ -->
         <NuxtLink v-if="bill?.due" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
 
-        <template v-if="pocketRows.length">
-          <div class="section-title"><span>👛 กระเป๋าย่อย</span><span>แตะเพื่อดูเฉพาะกระเป๋า</span></div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <button
-              v-for="(p, i) in pocketRows"
-              :key="p.id"
-              type="button"
-              class="card rise border-2 text-left"
-              :style="{ '--i': i + 1 }"
-              :class="pocketFilter === p.id ? 'border-accent' : 'border-transparent hover:bg-card-2'"
-              :aria-pressed="pocketFilter === p.id"
-              @click="pocketFilter = pocketFilter === p.id ? '' : p.id"
-            >
-              <div class="truncate text-[13px] font-semibold text-muted">{{ p.name }}</div>
-              <div class="text-xl font-bold tabular-nums">฿<CountUp :value="p.balance" /></div>
-              <div class="flex flex-wrap gap-x-2 text-xs tabular-nums">
-                <span class="text-income">เข้า <CountUp :value="p.income" /></span>
-                <span class="text-expense">ออก <CountUp :value="p.expense" /></span>
-              </div>
-            </button>
-          </div>
-          <NuxtLink :to="`/tx/new?type=transfer&account=${id}&to=${id}`" class="btn btn-block mt-2.5">👛 ย้ายเงินระหว่างกระเป๋า</NuxtLink>
-        </template>
-
         <div class="mt-4 mb-3 grid grid-cols-2 rounded-[14px] bg-card-2 p-1">
           <button
             v-for="t in [{ key: 'list', label: 'รายการ' }, { key: 'stats', label: 'สถิติ' }] as const"
@@ -181,37 +241,7 @@ function pickCycle(key: string) {
         <template v-if="tab === 'list'">
           <CycleNav v-model="cycleKey" />
           <div class="h-2.5" />
-          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" />
-
-          <div class="section-title">
-            <span>แยกตามหมวด</span>
-            <span class="inline-flex rounded-[10px] bg-card-2 p-0.5">
-              <button
-                v-for="t in [{ key: 'expense', label: 'จ่าย' }, { key: 'income', label: 'รับ' }] as const"
-                :key="t.key"
-                class="rounded-lg px-3 py-0.5 text-[13px] font-semibold"
-                :class="breakdownType === t.key ? 'bg-card text-ink shadow-card' : 'text-muted'"
-                @click="breakdownType = t.key"
-              >
-                {{ t.label }}
-              </button>
-            </span>
-          </div>
-          <div v-if="pockets.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="แยกตามหมวดของกระเป๋า">
-            <button
-              v-for="p in [{ id: '', name: 'ทั้งหมด' }, ...pockets]"
-              :key="p.id"
-              type="button"
-              role="radio"
-              :aria-checked="breakdownPocket === p.id"
-              class="chip rounded-full border-2 px-3 py-1 text-sm"
-              :class="breakdownPocket === p.id ? 'border-accent bg-card font-semibold text-accent' : 'border-transparent bg-card-2'"
-              @click="breakdownPocket = p.id"
-            >
-              <template v-if="p.id">👛 </template>{{ p.name }}
-            </button>
-          </div>
-          <CategoryBreakdown :summary="breakdown" :type="breakdownType" />
+          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="carry" :income-parts="incomeParts" />
         </template>
 
         <template v-else>
@@ -221,30 +251,60 @@ function pickCycle(key: string) {
       </div>
 
       <div>
-        <template v-if="tab === 'list' && needPocket">
-          <div class="section-title lg:mt-0 lg:mb-2 lg:min-h-12 lg:items-center"><span>รายการ</span></div>
-          <div class="card px-4 py-7 text-center text-muted">
-            <div class="float text-[32px]">👛</div>
-            เลือกกระเป๋าด้านบนเพื่อดูรายการ
+        <template v-if="tab === 'list'">
+          <!-- การ์ดกระเป๋า: ดูยอดและกรองรายการด้านล่าง -->
+          <div v-if="pocketCards.length" class="mt-5 grid gap-2 lg:mt-12" :class="pocketCards.length === 3 ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'" role="radiogroup" aria-label="กระเป๋า">
+            <button
+              v-for="p in pocketCards"
+              :key="p.id"
+              type="button"
+              role="radio"
+              :aria-checked="pocketFilter === p.id"
+              class="card min-w-0 border-2 px-2.5 py-2 text-left tabular-nums"
+              :class="pocketFilter === p.id ? 'border-accent' : 'border-transparent hover:bg-card-2'"
+              @click="pocketFilter = p.id"
+            >
+              <div class="truncate text-[11px] leading-4 font-semibold" :class="pocketFilter === p.id ? 'text-accent' : 'text-muted'">{{ p.name }}</div>
+              <div class="text-base leading-6 font-bold"><CountUp :value="p.balance" /></div>
+              <div class="text-[11px] leading-4 text-income">เข้า <CountUp :value="p.income" /></div>
+              <div class="text-[11px] leading-4 text-expense">ออก <CountUp :value="p.expense" /></div>
+            </button>
           </div>
-        </template>
-        <template v-else-if="tab === 'list'">
-          <div class="section-title lg:mt-0 lg:mb-2 lg:min-h-12 lg:items-center">
-            <span>รายการ<template v-if="pocketFilter"> · 👛 {{ pockets.find((p) => p.id === pocketFilter)?.name }}</template> ({{ filtering ? `${shownTxs.length}/${cycleTxs.length}` : cycleTxs.length }})</span>
-            <span class="inline-flex rounded-[10px] bg-card-2 p-0.5">
+          <div class="mb-2 flex items-center justify-between gap-2" :class="pocketCards.length ? 'mt-3' : 'mt-5 lg:mt-0 lg:min-h-12'">
+            <div v-for="g in LIST_TOGGLES" :key="g.label" class="inline-flex rounded-[10px] bg-card-2 p-0.5" role="radiogroup" :aria-label="g.label">
               <button
-                v-for="t in [{ key: 'all', label: 'ทั้งหมด' }, { key: 'income', label: 'รับ' }, { key: 'expense', label: 'จ่าย' }] as const"
-                :key="t.key"
+                v-for="o in g.options"
+                :key="o.key"
                 type="button"
-                class="rounded-lg px-3 py-0.5 text-[13px] font-semibold"
-                :class="filterDir === t.key ? 'bg-card text-ink shadow-card' : 'text-muted'"
-                @click="filterDir = t.key"
+                role="radio"
+                :aria-checked="g.value() === o.key"
+                class="rounded-lg px-2.5 py-1 text-[13px] font-semibold whitespace-nowrap"
+                :class="g.value() === o.key ? 'bg-card text-ink shadow-card' : 'text-muted'"
+                @click="g.set(o.key)"
               >
-                {{ t.label }}
+                {{ o.label }}
               </button>
-            </span>
+            </div>
           </div>
-          <TxList :items="shownTxs" :account-id="id" :filtered="filtering" :pocket="pocketFilter || undefined" />
+
+          <TxList v-if="view === 'day'" :items="shownTxs" :account-id="id" :filtered="filtering" :pocket="pocketFilter || undefined" />
+          <template v-else>
+            <div v-for="g in categoryGroups" :key="g.type" class="mb-3">
+              <div class="mx-1 mb-1.5 flex justify-between text-[13px] font-semibold tabular-nums" :class="g.type === 'income' ? 'text-income' : 'text-expense'">
+                <span>{{ g.label }}</span><span><CountUp :value="g.total" /></span>
+              </div>
+              <CategoryBreakdown
+                :key="`${pocketFilter}-${cycleKey}`"
+                :summary="g.summary"
+                :type="g.type"
+                :items-for="categoryItems"
+                :cover="cover"
+                :account-id="id"
+                :amount-for="itemAmount"
+              />
+            </div>
+            <div v-if="!categoryGroups.length" class="card px-4 py-7 text-center text-muted">{{ filtering ? 'ไม่มีรายการที่ตรงกับตัวกรอง' : 'ยังไม่มีรายการในรอบนี้' }}</div>
+          </template>
         </template>
 
         <template v-else>

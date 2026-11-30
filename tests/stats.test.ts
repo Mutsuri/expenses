@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseMoney, formatMoney } from '../shared/utils/format'
-import { balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, pocketOfTx, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, cashCarry, balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, joinPockets, toPocketParts, txInPocket, receivedFromCarry, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
 
 const acc: Account = { id: 'a', bankId: 'kbank', name: 'หลัก', last4: '', openingBalance: 100_00, createdAt: 0, updatedAt: 0 }
 const tx = (p: Partial<Transaction>): Transaction => ({
@@ -63,13 +63,13 @@ describe('transfers', () => {
     expect(balanceOf(b, txs)).toBe(5000_00 - 300_00)
   })
 
-  it('does not count moving money between own accounts as income or expense', () => {
+  it('counts moving money as expense of the sender and income of the receiver', () => {
     const fromA = summarize(txs, 0, 'a')
-    expect(fromA).toMatchObject({ income: 30000_00, expense: 0, moved: -5000_00 })
-    expect(fromA.byCategory.map((c) => c.category)).toEqual(['salary'])
+    expect(fromA).toMatchObject({ income: 30000_00, expense: 5000_00, moved: 0 })
+    expect(fromA.byCategory.map((c) => c.category)).toEqual(['salary', 'transfer-out'])
     const toB = summarize(txs, 0, 'b')
-    expect(toB).toMatchObject({ income: 0, expense: 300_00, moved: 5000_00 })
-    expect(toB.byCategory.map((c) => c.category)).toEqual(['food'])
+    expect(toB).toMatchObject({ income: 5000_00, expense: 300_00, moved: 0 })
+    expect(toB.byCategory.map((c) => c.category)).toEqual(['transfer-in', 'food'])
   })
 
   it('files money from the salary account under salary', () => {
@@ -131,9 +131,10 @@ describe('overview ไม่รวมบัญชีเงินเดือน'
     expect(total.byCategory.map((c) => `${c.type}:${c.category}`)).toEqual(['income:salary', 'expense:food'])
   })
 
-  it('ยอดรวมเท่ากับรับ-จ่ายของแต่ละบัญชีรวมกัน', () => {
-    expect(rows.reduce((s, r) => s + r.summary.income, 0)).toBe(total.income)
-    expect(rows.reduce((s, r) => s + r.summary.expense, 0)).toBe(total.expense)
+  it('แต่ละบัญชีนับเงินโอน แต่ยอดรวมตัดเงินที่โอนกันเองออก', () => {
+    expect(rows.map((r) => [r.summary.income, r.summary.expense])).toEqual([[10_000_00, 2_500_00], [2_000_00, 100_00]])
+    expect(rows.reduce((s, r) => s + r.summary.income, 0)).toBe(total.income + 2_000_00)
+    expect(rows.reduce((s, r) => s + r.summary.expense, 0)).toBe(total.expense + 2_000_00 + 100_00)
   })
 })
 
@@ -482,6 +483,11 @@ describe('cardReserve (เงินกันไว้จ่ายบัตร)',
     expect(cardReserve([buy, fund(500_00)], ids, cards)).toBe(900_00)
   })
 
+  it('เงินคืนที่เลิกติ๊กไว้จ่ายบัตรไม่นับ', () => {
+    const off = { ...buy, refunds: [{ accountId: 'b', amount: 400_00, forCard: false }] }
+    expect(cardReserve([off, fund(500_00)], ids, cards)).toBe(500_00)
+  })
+
   it('โอนธรรมดาไม่นับ และโอนเกินบิลนับไม่เกินยอดค้าง', () => {
     const plain = tx({ type: 'transfer', category: 'transfer', amount: 500_00, toAccountId: 'b' })
     expect(cardReserve([buy, plain], ids, cards)).toBe(400_00)
@@ -495,7 +501,7 @@ describe('cardReserve (เงินกันไว้จ่ายบัตร)',
   })
 })
 
-describe('pocketOfTx (แยกหมวดตามกระเป๋า)', () => {
+describe('txInPocket (แยกหมวดตามกระเป๋า)', () => {
   const a: Account = { ...acc, pockets: [{ id: 'm', name: 'รายเดือน' }, { id: 's', name: 'ซื้อของ', main: true }] }
   const list = [
     tx({ amount: 88_00, category: 'transport', pocket: 'm' }),
@@ -503,7 +509,7 @@ describe('pocketOfTx (แยกหมวดตามกระเป๋า)', () 
     tx({ accountId: 'b', amount: 38_00, shared: 38_00, refunds: [{ accountId: 'a', amount: 50_00, pocket: 'm' }] }),
     tx({ type: 'transfer', category: 'transfer', accountId: 'sal', toAccountId: 'a', toPocket: 'm', amount: 3000_00 }),
   ]
-  const of = (p: string) => summarize(list.filter((t) => pocketOfTx(t, a) === p), 0, 'a', new Set(['sal']))
+  const of = (p: string) => summarize(list.flatMap((t) => txInPocket(t, a, p) ?? []), 0, 'a', new Set(['sal']))
 
   it('รายการไม่ระบุกระเป๋าอยู่กระเป๋าหลัก และรวมทุกกระเป๋าเท่ากับทั้งบัญชี', () => {
     const all = summarize(list, 0, 'a', new Set(['sal']))
@@ -541,7 +547,140 @@ describe('โอนออกจากบัญชีเงินเดือน'
     expect(summarizeGroup([out], 0, new Set(['a']), sal)).toMatchObject({ income: 3000_00, expense: 0 })
   })
 
-  it('โอนออกจากบัญชีอื่นยังไม่นับเป็นรายจ่าย', () => {
-    expect(summarize([out], 0, 'sal')).toMatchObject({ expense: 0, moved: -3000_00 })
+  it('โอนระหว่างบัญชีธนาคาร: รายรับของบัญชีที่รับ รายจ่ายของบัญชีที่โอน', () => {
+    expect(summarize([out], 0, 'sal')).toMatchObject({ expense: 3000_00, moved: 0 })
+    expect(summarize([out], 0, 'a')).toMatchObject({ income: 3000_00, moved: 0, byCategory: [{ type: 'income', category: 'transfer-in', amount: 3000_00 }] })
+  })
+})
+
+describe('receivedFromCarry (รับโอนจากเงินเหลือเดือนที่แล้ว)', () => {
+  const a: Account = { ...acc, openingBalance: 0 }
+  const b: Account = { ...acc, id: 'b', openingBalance: 833_48 }
+  const c = { start: '2026-11-25', end: '2026-12-24' }
+  const move = (amount: number, date: string) => tx({ type: 'transfer', category: 'transfer', accountId: 'b', toAccountId: 'a', amount, date })
+  const salary = tx({ type: 'transfer', category: 'transfer', accountId: 'sal', toAccountId: 'a', amount: 5050_00, date: '2026-11-25' })
+  const of = (list: Transaction[]) => receivedFromCarry(a, [a, b], list, c, new Set(['sal']))
+
+  it('นับเฉพาะส่วนที่มาจากเงินยกมาของบัญชีต้นทาง', () => {
+    expect(of([salary, move(833_48, '2026-11-25')])).toBe(833_48)
+    expect(of([salary, move(1000_00, '2026-11-25')])).toBe(833_48)
+  })
+
+  it('เงินยกมาที่บัญชีต้นทางใช้ไปก่อนแล้วไม่นับ', () => {
+    expect(of([tx({ accountId: 'b', amount: 800_00, date: '2026-11-26' }), move(100_00, '2026-11-27')])).toBe(33_48)
+  })
+})
+
+describe('accountCategoryOf', () => {
+  it('ผลรวมรายการในแต่ละหมวดตรงกับ summarize', () => {
+    const tr = (p: Partial<Transaction>) => tx({ type: 'transfer', category: 'transfer', ...p })
+    const list = [
+      tr({ accountId: 'sal', toAccountId: 'a', amount: 5050_00 }),
+      tr({ accountId: 'b', toAccountId: 'a', amount: 833_48 }),
+      tr({ toAccountId: 'b', amount: 100_00 }),
+      tr({ toAccountId: 'b', category: 'card-fund@2026-12-25#x', amount: 1727_00 }),
+      tr({ toAccountId: 'c', category: 'card-pay@2026-11-25', amount: 540_00 }),
+      tr({ toAccountId: 'a', amount: 70_00 }),
+      tx({ amount: 407_00 }),
+      tx({ amount: 45_00 }),
+    ]
+    const sal = new Set(['sal'])
+    const s = summarize(list, 0, 'a', sal)
+    const sums = s.byCategory.map((c) =>
+      list.filter((t) => { const k = accountCategoryOf(t, 'a', sal); return k?.type === c.type && k.category === c.category }).reduce((n, t) => n + t.amount, 0),
+    )
+    expect(sums).toEqual(s.byCategory.map((c) => c.amount))
+    expect(list.filter((t) => accountCategoryOf(t, 'a', sal)).length).toBe(7)
+  })
+})
+
+describe('โอนแบ่งเข้าหลายกระเป๋าในรายการเดียว', () => {
+  const a: Account = { ...acc, openingBalance: 0, pockets: [{ id: 'm', name: 'รายเดือน' }, { id: 's', name: 'ซื้อของ', main: true }] }
+  const move = (toPocket: string) => tx({ type: 'transfer', category: 'transfer', accountId: 'sal', toAccountId: 'a', amount: 1000_00, toPocket })
+  const split = move(joinPockets([{ pocket: 'm', amount: 500_00 }, { pocket: 's', amount: 500_00 }]))
+
+  it('ยอดเข้าแต่ละกระเป๋าตามที่แบ่ง ยอดบัญชีเท่าเดิม', () => {
+    expect(split.toPocket).toBe('m=50000,s=50000')
+    expect([pocketBalance(a, [split], 'm'), pocketBalance(a, [split], 's')]).toEqual([500_00, 500_00])
+    expect(balanceOf(a, [split])).toBe(1000_00)
+    expect(summarize([split], 0, 'a', new Set(['sal']))).toMatchObject({ income: 1000_00 })
+  })
+
+  it('ดูทีละกระเป๋าเห็นเฉพาะส่วนของกระเป๋านั้น', () => {
+    expect(txInPocket(split, a, 'm')).toMatchObject({ id: split.id, amount: 500_00 })
+    expect(txInPocket(move('m'), a, 's')).toBeNull()
+  })
+
+  it('แบ่งไม่ครบ (แก้ยอดจากที่อื่น) ส่วนต่างอยู่กระเป๋าแรก รวมเท่ายอดโอน', () => {
+    expect(toPocketParts(move('m=30000,s=50000'), a)).toEqual([{ pocket: 'm', amount: 500_00 }, { pocket: 's', amount: 500_00 }])
+  })
+})
+
+describe('accountSummary (โอนออกจากเงินเดือนที่แล้ว)', () => {
+  const b: Account = { ...acc, id: 'b', openingBalance: 833_48 }
+  const c = { start: '2026-11-25', end: '2026-12-24' }
+  const out = (amount: number) => tx({ type: 'transfer', category: 'transfer', accountId: 'b', toAccountId: 'a', amount, date: '2026-11-25' })
+  const fund = tx({ type: 'transfer', category: 'card-fund@2026-12-25', accountId: 'a', toAccountId: 'b', amount: 3298_00, date: '2026-11-30' })
+  const back = tx({ accountId: 'c', amount: 710_00, shared: 700_00, refunds: [{ accountId: 'b', amount: 700_00 }], date: '2026-11-30' })
+  const none = new Set<string>()
+
+  it('ไม่นับเป็นรายจ่าย และเหลือรอบนี้เท่ากับคงเหลือ', () => {
+    const list = [out(833_48), fund, back]
+    const s = accountSummary(b, list, c, none)
+    expect(s).toMatchObject({ income: 3298_00, expense: 0, refunded: 700_00 })
+    expect(s.net + s.refunded).toBe(balanceOf(b, list))
+  })
+
+  it('ส่วนที่เกินเงินเดือนที่แล้วเป็นรายจ่าย ยอดสุทธิเท่าเดิม', () => {
+    const s = accountSummary(b, [out(1000_00)], c, none)
+    expect(s).toMatchObject({ expense: 166_52, byCategory: [{ type: 'expense', category: 'transfer-out', amount: 166_52 }] })
+    expect(s.net + s.moved).toBe(-1000_00)
+  })
+
+  it('บัญชีเงินเดือนนับโอนออกเต็ม', () => {
+    expect(accountSummary(b, [out(833_48)], c, new Set(['b'])).expense).toBe(833_48)
+  })
+})
+
+describe('cashCarry (เงินสดจากเดือนที่แล้ว)', () => {
+  it('เดือนที่แล้ว + คืนเงิน − จ่าย = คงเหลือ เฉพาะเงินสด', () => {
+    const cash: Account = { ...acc, id: 'cash', bankId: 'cash', openingBalance: 100_00 }
+    const c = { start: '2026-11-25', end: '2026-12-24' }
+    const list = [
+      tx({ accountId: 'cash', amount: 100_00, date: '2026-11-28' }),
+      tx({ amount: 38_00, shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }], date: '2026-11-30' }),
+    ]
+    const s = accountSummary(cash, list, c, new Set())
+    expect(cashCarry(cash, list, c.start)).toBe(100_00)
+    expect(cashCarry(cash, list, c.start) + s.net + s.refunded).toBe(balanceOf(cash, list))
+    expect(cashCarry({ ...cash, bankId: 'kbank' }, list, c.start)).toBe(0)
+  })
+})
+
+describe('accountRest (เหลือรอบนี้ตรงกับคงเหลือ)', () => {
+  const k: Account = { ...acc, openingBalance: 251_18 }
+  const b: Account = { ...acc, id: 'b', openingBalance: 833_48 }
+  const c = { start: '2026-11-25', end: '2026-12-24' }
+  const sal = new Set(['sal'])
+  const tr = (p: Partial<Transaction>) => tx({ type: 'transfer', category: 'transfer', date: '2026-11-30', ...p })
+  const list = [
+    tr({ accountId: 'b', toAccountId: 'a', amount: 833_48, date: '2026-11-25' }),
+    tr({ accountId: 'sal', toAccountId: 'a', amount: 6050_00 }),
+    tr({ toAccountId: 'b', category: 'card-fund@2026-12-25', amount: 3298_00 }),
+    tx({ amount: 1930_82, date: '2026-11-28' }),
+    tx({ amount: 38_00, shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }], date: '2026-11-30' }),
+  ]
+  const left = (a: Account) => {
+    const s = accountSummary(a, list, c, sal)
+    const r = accountRest(a, list, c, sal, s)
+    return { ...r, net: r.carry + s.net + s.refunded - r.advance }
+  }
+
+  it('บัญชีที่รับเงินเดือนที่แล้วมา', () => {
+    expect(left(k)).toEqual({ carry: 251_18, advance: 38_00, net: balanceOf(k, list.filter((t) => involves(t, 'a'))) })
+  })
+
+  it('บัญชีที่โอนเงินเดือนที่แล้วออก ไม่เหลือเงินเดิม', () => {
+    expect(left(b)).toEqual({ carry: 0, advance: 0, net: 3298_00 })
   })
 })

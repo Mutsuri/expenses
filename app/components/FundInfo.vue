@@ -3,9 +3,10 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney } from '#shared/utils/format'
-import { pocketsOf, resolvePocket, type Transaction } from '#shared/utils/stats'
+import { isCash, isCredit, pocketsOf, resolvePocket, type Transaction } from '#shared/utils/stats'
 
-const props = defineProps<{ tx: Transaction }>()
+// accountId = บัญชีที่กำลังดู: เงินคืนที่เข้าบัญชีนี้บอกว่าไว้จ่ายบัตรไหม แทนสถานะกันเงินของรายการบนบัตร
+const props = defineProps<{ tx: Transaction; accountId?: string }>()
 const { state, funding } = useStore()
 
 const paysFor = computed(() =>
@@ -14,21 +15,37 @@ const paysFor = computed(() =>
     .join(' · '),
 )
 
-function sourceName(fund: Transaction): string {
-  const a = state.accounts.find((x) => x.id === fund.accountId)
+function sourceName(s: { accountId: string; pocket?: string }): string {
+  const a = state.accounts.find((x) => x.id === s.accountId)
   if (!a) return ''
-  const pocket = pocketsOf(a).find((p) => p.id === resolvePocket(a, fund.pocket))
+  const pocket = pocketsOf(a).find((p) => p.id === resolvePocket(a, s.pocket))
   const name = a.name || bankById(a.bankId).name
   return pocket ? `${name} 👛 ${pocket.name}` : name
 }
+const isRefund = computed(() => !!props.accountId && props.tx.type === 'expense' && props.tx.accountId !== props.accountId)
+const refundForCard = computed(() => {
+  if (!isRefund.value) return ''
+  const here = state.accounts.find((a) => a.id === props.accountId)
+  const from = state.accounts.find((a) => a.id === props.tx.accountId)
+  if (!here || !from || !isCredit(from) || isCash(here)) return ''
+  return (props.tx.refunds ?? [])
+    .filter((r) => r.accountId === props.accountId && r.forCard !== false)
+    .map((r) => {
+      const item = funding.value.items.get(r.forItem ?? '')?.tx ?? props.tx
+      return `${item.note || categoryById('expense', item.category).name} ${formatMoney(r.amount)}`
+    })
+    .join(' · ')
+})
 const item = computed(() => {
+  if (isRefund.value) return null
   const i = funding.value.items.get(props.tx.id)
-  return i?.funded ? { ...i, from: [...new Set(i.sources.map((s) => sourceName(s.fund)))].filter(Boolean).join(', ') } : null
+  return i?.funded ? { ...i, from: [...new Set(i.sources.map(sourceName))].filter(Boolean).join(', ') } : null
 })
 </script>
 
 <template>
-  <div v-if="paysFor" class="mt-0.5 text-xs tabular-nums text-accent">🧾 {{ paysFor }}</div>
+  <div v-if="refundForCard" class="mt-0.5 text-xs tabular-nums text-accent">💳 ไว้จ่ายบัตรเครดิต · 🧾 {{ refundForCard }}</div>
+  <div v-else-if="paysFor" class="mt-0.5 text-xs tabular-nums text-accent">🧾 {{ paysFor }}</div>
   <div v-else-if="item" class="mt-0.5 text-xs tabular-nums" :class="item.funded >= item.need ? 'text-income' : 'text-accent'">
     {{ item.funded >= item.need ? '✓ กันเงินแล้ว' : `กันเงินแล้ว ${formatMoney(item.funded)}/${formatMoney(item.need)}` }}<template v-if="item.from"> · {{ item.from }}</template>
   </div>

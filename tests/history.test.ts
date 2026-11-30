@@ -41,7 +41,7 @@ describe('accountCycles', () => {
 })
 
 describe('transfers between own accounts', () => {
-  it('change the closing balance without counting as income or expense', () => {
+  it('from carried-over money are not an expense of the sender, closing at the real balance', () => {
     const b: Account = { ...acc, id: 'b', openingBalance: 0 }
     const move: Transaction = { id: 'm', accountId: 'a', toAccountId: 'b', type: 'transfer', category: 'transfer', amount: 833_48, date: '2026-10-25', note: '', createdAt: 0, updatedAt: 0 }
     const all = [...txs, move]
@@ -49,7 +49,7 @@ describe('transfers between own accounts', () => {
     expect(octA!.summary.expense).toBe(5000_00)
     expect(octA!.summary.closing).toBe(balanceOf(acc, all))
     const [octB] = accountCycles(b, all, s, '2026-11-01')
-    expect(octB!.summary.income).toBe(999_00)
+    expect(octB!.summary.income).toBe(999_00 + 833_48)
     expect(octB!.summary.closing).toBe(balanceOf(b, all))
   })
 })

@@ -8,7 +8,7 @@ import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay } from '#shared/utils/format'
 import { CARD_PAY, CARRY, categoryById, type TxType } from '#shared/utils/categories'
 import { activePlans } from '#shared/utils/installment'
-import { cardDebt, cardOwnSpend, cardPayCover, cardReserve, carriedIn, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, sharedPending, totalSpend, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { accountRest, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carryTransfers, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, sharedPending, totalSpend, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, cycleSettings } = useStore()
 
@@ -78,8 +78,12 @@ const advance = computed(() => sharedPending(inCycle(cardTxs.value, cycle.value)
 const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(cardTxs.value, cycle.value), creditIds.value)))
 // ยอดเงินรวมไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว ณ สิ้นรอบ
 const reserve = computed(() => cardReserve(netTxs.value.filter((t) => t.date <= cycle.value.end), bankIds.value, creditIds.value))
-// รายรับรวมนับเงินยกมาจากรอบก่อนด้วย แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
-const carry = computed(() => carriedIn([...bankAccounts.value, ...creditAccounts.value], netTxs.value, cycle.value.start))
+// รายรับรวมนับเงินเหลือเดือนที่แล้วที่โอนมาใช้รอบนี้ (มีรายการโอนให้ดู) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
+const carried = computed(() => bankAccounts.value.flatMap((a) => carryTransfers(a, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value)))
+const lastOf = (id: string) => carried.value.reduce((s, x) => (x.tx.toAccountId === id ? s + x.amount : s), 0)
+const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0))
+const incomeItems = computed(() => (type: TxType, category: string) => (category === CARRY ? carried.value.map((x) => x.tx) : bankItems.value(type, category)))
+const incomeAmount = (t: Transaction, category: string) => (category === CARRY ? carried.value.find((x) => x.tx.id === t.id)?.amount : undefined)
 const bankByCategory = computed(() => {
   const list = bank.value.total.byCategory.filter((c) => c.category !== CARD_PAY)
   if (carry.value > 0) list.push({ type: 'income', category: CARRY, amount: carry.value })
@@ -124,7 +128,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
               <div class="text-[13px] text-muted">รายรับรวม</div>
               <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="carry + bank.total.income" /></div>
               <div v-if="carry" class="text-xs tabular-nums text-muted">
-                <div>ยกมา <CountUp :value="carry" /></div>
+                <div>จากเดือนที่แล้ว <CountUp :value="carry" /></div>
                 <div>รับรอบนี้ <CountUp :value="bank.total.income" /></div>
               </div>
             </div>
@@ -141,7 +145,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
             <span class="font-semibold text-share">🤝 ได้คืนจากคนช่วยออก</span>
             <b class="text-share"><CountUp :value="bank.total.refunded" /></b>
           </div>
-          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) รายรับรวมมีเงินยกมาจากรอบก่อน (หักบัตรรอบก่อนที่ยังไม่จ่ายแล้ว) ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
+          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) รายรับรวมมีเงินเหลือจากเดือนที่แล้วเฉพาะที่โอนมาใช้รอบนี้ ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
         </section>
 
         <section v-if="creditAccounts.length" class="card rise mt-2.5" style="--i: 2">
@@ -176,18 +180,18 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
 
       <div class="lg:col-start-2 lg:row-span-2 lg:row-start-1">
         <!-- บัญชีปกติ: ดูอย่างเดียว ไม่ใช่ลิงก์ (กันสับสนกับหน้าแรก) -->
-        <div class="section-title lg:mt-0"><span>แต่ละบัญชี ({{ bank.rows.length }})</span><span>ไม่นับเงินโอนอื่นระหว่างบัญชี</span></div>
-        <div v-if="bank.rows.length" class="grid gap-2.5">
-          <div v-for="(r, i) in bank.rows" :key="r.account.id" class="card rise flex items-center gap-3" :style="{ '--i': i + 1 }">
-            <BankLogo :bank-id="r.account.bankId" />
-            <div class="min-w-0 flex-1">
-              <div class="truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
-              <AccountFlow :summary="r.summary" />
+        <div class="section-title lg:mt-0"><span>แต่ละบัญชี ({{ bank.rows.length }})</span><span>รวมเงินโอนเข้า-ออก</span></div>
+        <div v-if="bank.rows.length" class="grid grid-cols-1 gap-2.5">
+          <div v-for="(r, i) in bank.rows" :key="r.account.id" class="card rise py-3" :style="{ '--i': i + 1 }">
+            <div class="flex items-center gap-3">
+              <BankLogo :bank-id="r.account.bankId" />
+              <div class="min-w-0 flex-1 truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
+              <div class="flex-none text-right">
+                <div class="text-[11px] text-muted">คงเหลือ</div>
+                <div class="text-[17px] font-bold tabular-nums"><CountUp :value="r.summary.closing" /></div>
+              </div>
             </div>
-            <div class="text-right">
-              <div class="text-[11px] text-muted">คงเหลือ</div>
-              <div class="text-[17px] font-bold tabular-nums"><CountUp :value="r.summary.closing" /></div>
-            </div>
+            <AccountFlow :summary="r.summary" :from-last="lastOf(r.account.id)" v-bind="accountRest(r.account, netTxs, cycle, salaryIds, r.summary)" />
           </div>
         </div>
         <div v-else class="card text-center text-sm text-muted">ยังไม่มีบัญชีในภาพรวม</div>
@@ -195,7 +199,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
         <!-- บัตรเครดิต: แตะบัตรเพื่อดูรายการที่รูดและงวดผ่อน -->
         <template v-if="creditAccounts.length">
           <div class="section-title"><span>แต่ละบัตร ({{ credit.rows.length }})</span><span>แตะเพื่อดูรายการ</span></div>
-          <div class="grid gap-2.5">
+          <div class="grid grid-cols-1 gap-2.5">
             <div v-for="(r, i) in credit.rows" :key="r.account.id" class="card rise" :style="{ '--i': i + 3 }">
               <button
                 type="button"
@@ -263,7 +267,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
 
       <div class="lg:col-start-1 lg:row-start-2">
         <div class="section-title"><span>🏦 รายรับแยกตามหมวด <span class="tabular-nums">(<CountUp :value="sumOf(bankByCategory, 'income')" />)</span></span></div>
-        <CategoryBreakdown :summary="bankByCategory" type="income" :items-for="bankItems" :ids="bankIds" :cover="cover" />
+        <CategoryBreakdown :summary="bankByCategory" type="income" :items-for="incomeItems" :ids="bankIds" :cover="cover" :amount-for="incomeAmount" />
         <div class="section-title"><span>💸 รายจ่ายแยกตามหมวด <span class="tabular-nums">(<CountUp :value="spendShown" />)</span></span></div>
         <div v-if="creditAccounts.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="รายจ่ายแยกตามหมวดของ">
           <button

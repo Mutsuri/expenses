@@ -1,6 +1,6 @@
 // โอนไปจ่ายบัตร: บอกว่าโอนก้อนไหนจ่ายของรายการไหน
 // เก็บในหมวดของรายการโอน 'card-fund@<วันสรุปยอด>#<id รายการบนบัตร>,<id>' จึงไม่ต้องเพิ่มคอลัมน์ในชีต
-import { ignoreCashShare, isCardFund, isCash, isCredit, ownAmount, type Account, type Transaction } from './stats'
+import { cardRefunds, ignoreCashShare, isCardFund, isCash, isCredit, ownAmount, type Account, type Refund, type Transaction } from './stats'
 
 /** id รายการบนบัตรที่โอนก้อนนี้จ่าย (ไม่ได้เลือก = ว่าง) */
 export const fundItemIds = (category: string): string[] => category.split('#')[1]?.split(',').filter(Boolean) ?? []
@@ -16,11 +16,11 @@ export const fundStatementOf = (category: string) => category.split('#')[0]!.spl
 
 export interface FundItem {
   tx: Transaction
-  /** เงินที่ต้องเตรียมจ่ายของรายการนี้: หัก CashBack และช่วยออกที่คืนเข้าธนาคารแล้ว */
+  /** เงินที่ต้องเตรียมจ่ายของรายการนี้: หัก CashBack และช่วยออกที่คืนเข้าธนาคารไว้จ่ายบัตรแล้ว */
   need: number
   funded: number
-  /** โอนที่กันเงินให้รายการนี้ */
-  sources: { fund: Transaction; amount: number }[]
+  /** โอน (หรือเงินคืนของรายการอื่น) ที่กันเงินให้รายการนี้ */
+  sources: { fund: Transaction; accountId: string; pocket?: string; amount: number }[]
 }
 
 export interface Funding {
@@ -38,11 +38,27 @@ export function cardFunding(txs: Transaction[], accounts: readonly Account[]): F
   const idsOf = (fn: (a: Account) => boolean) => new Set(accounts.filter(fn).map((a) => a.id))
   const cards = idsOf(isCredit)
   const items = new Map<string, FundItem>()
-  for (const tx of ignoreCashShare(txs, cards, idsOf(isCash))) {
-    if (tx.type !== 'expense' || !cards.has(tx.accountId)) continue
+  const view = ignoreCashShare(txs, cards, idsOf(isCash)).filter((t) => t.type === 'expense' && cards.has(t.accountId))
+  const ids = new Set(view.map((t) => t.id))
+  // เงินคืนที่เลือกไว้จ่ายของรายการอื่น ไม่ได้หักจากรายการที่ได้เงินคืน
+  const forOther = (tx: Transaction, r: Refund) => (r.forItem && r.forItem !== tx.id && ids.has(r.forItem) ? r.forItem : '')
+  const moved: { to: string; tx: Transaction; refund: Refund }[] = []
+  for (const tx of view) {
     const own = ownAmount(tx)
-    const back = (tx.refunds ?? []).reduce((s, r) => s + r.amount, 0)
+    let back = 0
+    for (const r of cardRefunds(tx).refunds ?? []) {
+      const to = forOther(tx, r)
+      if (to) moved.push({ to, tx, refund: r })
+      else back += r.amount
+    }
     items.set(tx.id, { tx, need: own + Math.max(0, tx.amount - own - back), funded: 0, sources: [] })
+  }
+  for (const { to, tx, refund } of moved) {
+    const item = items.get(to)!
+    const amount = Math.min(refund.amount, item.need - item.funded)
+    if (amount <= 0) continue
+    item.funded += amount
+    item.sources.push({ fund: tx, accountId: refund.accountId, pocket: refund.pocket, amount })
   }
 
   const funds = txs
@@ -63,7 +79,7 @@ export function cardFunding(txs: Transaction[], accounts: readonly Account[]): F
       if (amount <= 0) continue
       left -= amount
       item.funded += amount
-      item.sources.push({ fund, amount })
+      item.sources.push({ fund, accountId: fund.accountId, pocket: fund.pocket, amount })
       parts.push({ item, amount })
     }
     byFund.set(fund.id, parts)

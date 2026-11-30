@@ -2,16 +2,18 @@
 import type { CycleRow } from '#shared/utils/history'
 import { fundOf } from '#shared/utils/stats'
 
-// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ)
-withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number }>(), { netted: 0 })
+// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน, carry: เงินสดจากเดือนที่แล้ว
+withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; carry?: number; incomeParts?: { label: string; value: number }[] }>(), { netted: 0, carry: 0, incomeParts: () => [] })
 </script>
 
 <template>
   <div class="card grid grid-cols-2 gap-2.5">
     <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
       <div class="text-[13px] text-muted">{{ credit ? 'CashBack' : 'รายรับ' }}</div>
-      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="row.summary.income + netted" /></div>
-      <div v-if="fundOf(row.summary).in" class="text-xs tabular-nums text-muted">รวมรับไว้จ่ายบัตร <CountUp :value="fundOf(row.summary).in" /></div>
+      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="carry + row.summary.income + netted" /></div>
+      <div v-if="incomeParts.length" class="mt-0.5 text-xs tabular-nums text-muted">
+        <div v-for="p in incomeParts" :key="p.label">{{ p.label }} <CountUp :value="p.value" /></div>
+      </div>
       <div v-if="netted" class="text-xs tabular-nums text-muted">หักในรายการแล้ว <CountUp :value="netted" /></div>
     </div>
     <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">

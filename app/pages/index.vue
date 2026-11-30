@@ -4,7 +4,7 @@ import { cycleOf, daysBetween, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
-import { balanceOf, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carriedIn, ignoreCashShare, inCycle, inOverview, involves, isCash, isCredit, refundsWhole, pocketBalance, pocketsOf, summarize, summarizeGroup, totalSpend } from '#shared/utils/stats'
+import { accountRest, accountSummary, balanceOf, cardDebt, cardOwnSpend, cardPayCover, cardReserve, ignoreCashShare, inCycle, inOverview, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
 
 const { state, netTxs, hasSalary, cycleSettings } = useStore()
 const { displayName } = useAuth()
@@ -17,7 +17,7 @@ const paydayText = computed(() => {
   return today === cycle.value.start ? 'เงินเดือนออกวันนี้' : `อีก ${daysBetween(today, nextPayday.value)} วันเงินเดือนออก`
 })
 
-// บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (ไม่นับเงินโอนระหว่างบัญชี เหมือนหน้าบัญชี)
+// บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (รวมเงินโอนเข้า-ออก เหมือนหน้าบัญชี)
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const cover = computed(() => cardPayCover(netTxs.value))
 const accounts = computed(() =>
@@ -26,13 +26,15 @@ const accounts = computed(() =>
     .map((a) => {
       const txs = netTxs.value.filter((t) => involves(t, a.id))
       const cycleTxs = inCycle(txs, cycle.value)
-      const sum = summarize(cycleTxs, 0, a.id, salaryIds.value, cover.value)
+      const sum = accountSummary(a as Account, txs, cycle.value, salaryIds.value, cover.value)
       const credit = isCredit(a)
       const bill = credit ? cardBill(a, txs, today) : null
       return {
         ...a, credit, debt: credit ? cardDebt(a, txs, today) : 0, bill, balance: balanceOf(a, txs),
         cashback: credit ? sum.income + nettedCashback(cycleTxs, new Set([a.id])) : 0,
-        cycle: isCash(a) ? refundsWhole(sum, cycleTxs, a.id) : sum,
+        cycle: sum,
+        ...accountRest(a as Account, txs, cycle.value, salaryIds.value, sum),
+        fromLast: credit || a.salary ? 0 : receivedFromCarry(a as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value),
         pockets: pocketsOf(a).map((p) => ({ ...p, balance: pocketBalance(a, txs, p.id) })),
       }
     }),
@@ -57,8 +59,8 @@ const spend = computed(() => {
 const reserve = computed(() =>
   cardReserve(netTxs.value, new Set(others.value.map((a) => a.id)), new Set(cards.value.map((a) => a.id))),
 )
-// รับ = เงินยกมาจากรอบก่อน + รายรับรอบนี้ (หน้าภาพรวมแยกก้อนให้ดู)
-const carry = computed(() => carriedIn(state.accounts.filter((a) => inOverview(a) || isCredit(a)), netTxs.value, cycle.value.start))
+// รับ = รายรับรอบนี้ + เงินเหลือเดือนที่แล้วที่โอนมาใช้ (หน้าภาพรวมแยกก้อนให้ดู)
+const carry = computed(() => others.value.reduce((s, a) => s + a.fromLast, 0))
 const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.debt), 0))
 </script>
 
@@ -111,41 +113,41 @@ const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.
           <NuxtLink to="/accounts/new" class="font-semibold text-accent">+ เพิ่มบัญชี</NuxtLink>
         </div>
 
-        <div v-if="accounts.length" class="grid gap-2.5">
-          <NuxtLink v-for="(a, i) in accounts" :key="a.id" :to="`/accounts/${a.id}`" class="card rise flex items-center gap-3" :style="{ '--i': i + 1 }">
-            <BankLogo :bank-id="a.bankId" />
-            <div class="min-w-0 flex-1">
-              <!-- ชื่อยาวถูกตัดเฉพาะชื่อ ป้ายเงินเดือนแสดงเต็มเสมอ -->
-              <div class="flex items-center gap-1.5 font-semibold">
-                <span class="truncate">{{ a.name || bankById(a.bankId).name }}</span>
-                <span
-                  v-if="a.salary"
-                  class="flex-none -translate-y-0.5 rounded-full bg-card-2 px-2 pt-[3px] pb-0.5 text-[11px] font-semibold whitespace-nowrap text-accent"
-                >
-                  💼 รับเงินเดือน
-                </span>
+        <div v-if="accounts.length" class="grid grid-cols-1 gap-2.5">
+          <NuxtLink v-for="(a, i) in accounts" :key="a.id" :to="`/accounts/${a.id}`" class="card rise block py-3" :style="{ '--i': i + 1 }">
+            <div class="flex items-center gap-3">
+              <BankLogo :bank-id="a.bankId" />
+              <div class="min-w-0 flex-1">
+                <!-- ชื่อยาวถูกตัดเฉพาะชื่อ ป้ายเงินเดือนแสดงเต็มเสมอ (ที่ไม่พอให้ลงบรรทัดใหม่) -->
+                <div class="flex flex-wrap items-center gap-x-1.5 font-semibold">
+                  <span class="truncate">{{ a.name || bankById(a.bankId).name }}</span>
+                  <span
+                    v-if="a.salary"
+                    class="flex-none -translate-y-0.5 rounded-full bg-card-2 px-2 pt-[3px] pb-0.5 text-[11px] font-semibold whitespace-nowrap text-accent"
+                  >
+                    💼 รับเงินเดือน
+                  </span>
+                </div>
+                <div v-if="a.bill?.due" class="text-[13px] tabular-nums text-expense">🧾 บิลรอชำระ <CountUp :value="a.bill.due" /> · ครบ {{ formatDay(a.bill.dueDate) }}</div>
+                <div v-if="a.cashback" class="pop mt-1 w-fit rounded-full bg-income px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">💸 CashBack +<CountUp :value="a.cashback" /></div>
               </div>
-              <div v-if="a.bill?.due" class="text-[13px] tabular-nums text-expense">🧾 บิลรอชำระ <CountUp :value="a.bill.due" /> · ครบ {{ formatDay(a.bill.dueDate) }}</div>
-              <div v-if="a.cashback" class="pop mt-1 w-fit rounded-full bg-income px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">💸 CashBack +<CountUp :value="a.cashback" /></div>
-              <AccountFlow v-if="!a.credit && !a.salary" :summary="a.cycle" />
-              <div v-else-if="a.salary" class="flex flex-wrap gap-x-3 text-[13px] tabular-nums">
-                <span class="text-income">รับ <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.income" /></span>
-                <span class="text-expense">จ่าย <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.expense" /></span>
-                <span v-if="a.cycle.refunded" class="text-share">🤝 ได้คืน <template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.cycle.refunded" /></span>
+              <!-- บัตรเครดิตแสดงยอดรอบบิลที่ยังไม่ได้ชำระแทนยอดคงเหลือ (จ่ายแล้วเป็น 0) -->
+              <div v-if="a.bill" class="text-right">
+                <div class="text-[11px] text-muted">ยอดรอบนี้</div>
+                <div class="text-[17px] font-bold tabular-nums" :class="{ 'text-expense': a.bill.current }"><CountUp :value="a.bill.current" /></div>
               </div>
-              <div v-if="a.pockets.length" class="mt-1 flex flex-wrap gap-1.5">
-                <span v-for="p in a.pockets" :key="p.id" class="rounded-full bg-card-2 px-2 py-0.5 text-xs tabular-nums">
-                  👛 {{ p.name }} <b><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="p.balance" /></b>
-                </span>
+              <EyeToggle v-if="a.salary" class="-mr-1" />
+              <div v-if="!a.credit" class="flex-none text-right">
+                <div class="text-[11px] text-muted">คงเหลือ</div>
+                <div class="text-[17px] font-bold tabular-nums"><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.balance" /></div>
               </div>
             </div>
-            <!-- บัตรเครดิตแสดงยอดรอบบิลที่ยังไม่ได้ชำระแทนยอดคงเหลือ (จ่ายแล้วเป็น 0) -->
-            <div v-if="a.bill" class="text-right">
-              <div class="text-[11px] text-muted">ยอดรอบนี้</div>
-              <div class="text-[17px] font-bold tabular-nums" :class="{ 'text-expense': a.bill.current }"><CountUp :value="a.bill.current" /></div>
+            <AccountFlow v-if="!a.credit" :summary="a.cycle" :carry="a.carry" :from-last="a.fromLast" :advance="a.advance" :masked="!!a.salary && salaryHidden" />
+            <div v-if="a.pockets.length" class="mt-1.5 flex flex-wrap gap-1.5 sm:pl-14">
+              <span v-for="p in a.pockets" :key="p.id" class="rounded-full bg-card-2 px-2 py-0.5 text-xs tabular-nums">
+                👛 {{ p.name }} <b><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="p.balance" /></b>
+              </span>
             </div>
-            <EyeToggle v-if="a.salary" class="-mr-1" />
-            <div v-if="!a.credit" class="text-right text-[17px] font-bold tabular-nums"><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.balance" /></div>
           </NuxtLink>
         </div>
         <NuxtLink v-else to="/accounts/new" class="card block px-4 py-7 text-center">

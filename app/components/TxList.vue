@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney, formatWeekday } from '#shared/utils/format'
-import { groupByDay, isCardFund, isCardPay, isCash, isPocketMove, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, type Transaction } from '#shared/utils/stats'
+import { groupByDay, isCardFund, isCardPay, isCash, isPocketMove, isSplitPocket, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, toPocketParts, type Account, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
 const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
@@ -20,9 +20,16 @@ const pocketName = (id?: string) => {
 function pocketTag(t: Transaction): string {
   if (!pockets.value.length || props.pocket || isPocketMove(t)) return ''
   if (t.accountId === props.accountId) return pocketName(t.pocket)
-  if (t.type === 'transfer') return pocketName(t.toPocket)
+  if (t.type === 'transfer') return isSplitPocket(t.toPocket) ? '' : pocketName(t.toPocket)
   const names = [...new Set((t.refunds ?? []).filter((r) => r.accountId === props.accountId).map((r) => pocketName(r.pocket)))]
   return names.join(', ')
+}
+
+// โอนที่แบ่งเข้าหลายกระเป๋า: บอกทั้งฝั่งที่โอนและฝั่งที่รับ
+function splitText(t: Transaction): string {
+  const to = isSplitPocket(t.toPocket) ? state.accounts.find((a) => a.id === t.toAccountId) : undefined
+  if (!to) return ''
+  return toPocketParts(t, to as Account).map((p) => `${pocketsOf(to as Account).find((x) => x.id === p.pocket)?.name ?? ''} ${formatMoney(p.amount)}`).join(' · ')
 }
 
 function amountOf(t: Transaction): { value: number; sign: boolean } {
@@ -99,13 +106,11 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
           <span class="grid size-9 flex-none place-items-center rounded-full bg-card-2 text-[22px]">{{ view(t).icon }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ view(t).title }}</div>
-            <div class="flex items-center gap-1 text-[13px] text-muted">
-              <span v-if="pocketTag(t)" class="flex-none rounded-full bg-card-2 px-1.5 text-xs font-semibold text-accent">👛 {{ pocketTag(t) }}</span>
-              <span>{{ view(t).sub }}</span>
-              <span v-if="view(t).peer" class="truncate">{{ view(t).peer }}</span>
-            </div>
+            <div class="text-[13px] leading-5 text-muted">{{ [view(t).sub, view(t).peer].filter(Boolean).join(' ') }}</div>
+            <div v-if="splitText(t)" class="text-xs leading-5 tabular-nums text-accent">👛 {{ splitText(t) }}</div>
+            <div v-if="pocketTag(t)" class="text-xs leading-5 text-accent">👛 {{ pocketTag(t) }}</div>
             <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
-            <FundInfo :tx="t" />
+            <FundInfo :tx="t" :account-id="accountId" />
           </div>
           <b class="tabular-nums" :class="view(t).color">{{ formatMoney(amountOf(t).value, { sign: amountOf(t).sign }) }}</b>
         </NuxtLink>

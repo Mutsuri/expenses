@@ -48,17 +48,18 @@ export const TRANSFER_OUT = 'transfer-out'
 export const CARD_PAY = 'card-pay'
 /** โอนระหว่างบัญชีเพื่อเอาไปจ่ายบัตร: ยังเป็นการโอนปกติ แต่นับรอบเดียวกับบิล 'card-fund@YYYY-MM-DD' */
 export const CARD_FUND = 'card-fund'
-/** เงินเหลือจากรอบก่อน (มีเฉพาะในสรุปภาพรวม ไม่มีให้เลือกในฟอร์ม) */
+/** เงินเหลือจากเดือนที่แล้วที่โอนมาใช้ (มีเฉพาะในสรุปภาพรวม ไม่มีให้เลือกในฟอร์ม) */
 export const CARRY = 'carry'
 const TRANSFER_CATEGORIES: Record<string, Category> = {
   [TRANSFER_IN]: { id: TRANSFER_IN, name: 'รับโอน', icon: '🔁' },
   [TRANSFER_OUT]: { id: TRANSFER_OUT, name: 'โอนออก', icon: '🔁' },
-  [CARRY]: { id: CARRY, name: 'ยกมาจากรอบก่อน', icon: '🏦' },
+  [CARRY]: { id: CARRY, name: 'จากเดือนที่แล้ว', icon: '🏦' },
   [CARD_FUND]: { id: CARD_FUND, name: 'โอนไปจ่ายบัตร', icon: '💳' },
   [CARD_PAY]: { id: CARD_PAY, name: 'ชำระบัตรเครดิต', icon: '💳' },
 }
 
 export function categoryById(type: TxType, id: string): Category {
+  if (id === CARD_FUND && type === 'income') return { ...TRANSFER_CATEGORIES[id]!, name: 'รับไว้จ่ายบัตร' }
   if (TRANSFER_CATEGORIES[id]) return TRANSFER_CATEGORIES[id]
   const list = CATEGORIES[type]
   return list.find((c) => c.id === id) ?? list[list.length - 1]!

@@ -42,6 +42,21 @@ describe('cardFunding', () => {
     expect([...items.values()].map((i) => i.need)).toEqual([459_00, 10_00, 1102_00, 100_00])
   })
 
+  it('เงินคืนที่เลิกติ๊กไว้จ่ายบัตร ต้องเตรียมเงินแทน', () => {
+    const off = { ...yaki, refunds: [{ accountId: 'b', amount: 700_00, forCard: false }] }
+    expect(cardFunding([off], accounts).items.get('yaki')!.need).toBe(710_00)
+  })
+
+  it('เงินคืนเลือกไว้จ่ายของรายการอื่นได้', () => {
+    const other = { ...yaki, refunds: [{ accountId: 'b', amount: 700_00, forItem: 'ting' }] }
+    const { items } = cardFunding([other, ting], accounts)
+    expect(items.get('yaki')!).toMatchObject({ need: 710_00, funded: 0 })
+    expect(items.get('ting')!).toMatchObject({ need: 1102_00, funded: 700_00 })
+    expect(items.get('ting')!.sources).toMatchObject([{ accountId: 'b', amount: 700_00 }])
+    // รายการปลายทางถูกลบ: กลับไปจ่ายของรายการเดิม
+    expect(cardFunding([other], accounts).items.get('yaki')!.need).toBe(10_00)
+  })
+
   it('รายการเดียวรับจากหลายโอน', () => {
     const { items, byFund } = cardFunding([...list, fund('f1', 1511_00, ['makro', 'yaki', 'ting'], 1), fund('f2', 60_00, ['makro'], 2)], accounts)
     expect([...items.values()].map((i) => i.funded)).toEqual([459_00, 10_00, 1102_00])

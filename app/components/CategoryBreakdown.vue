@@ -11,6 +11,10 @@ const props = defineProps<{
   itemsFor?: (type: TxType, category: string) => Transaction[]
   ids?: ReadonlySet<string>
   cover?: Cover
+  /** หน้าบัญชี: แตะรายการไปแก้ไขได้ และไม่ต้องบอกชื่อบัญชีนี้ซ้ำ */
+  accountId?: string
+  /** จำนวนที่แสดงของรายการ (ไม่คืนค่า = ยอดตามปกติ) */
+  amountFor?: (t: Transaction, category: string) => number | undefined
 }>()
 const { state } = useStore()
 
@@ -32,6 +36,13 @@ function toggle(category: string) {
 const accountName = (id?: string) => {
   const a = state.accounts.find((x) => x.id === id)
   return a ? a.name || bankById(a.bankId).name : ''
+}
+const NuxtLink = resolveComponent('NuxtLink')
+// บรรทัดล่างของรายการ: หน้าบัญชีบอกเฉพาะอีกฝั่ง
+function peerText(t: Transaction): string {
+  if (!props.accountId) return accountName(t.accountId) + (t.toAccountId ? ` → ${accountName(t.toAccountId)}` : '')
+  if (t.accountId !== props.accountId) return `จาก ${accountName(t.accountId)}`
+  return t.toAccountId && t.toAccountId !== t.accountId ? `ไป ${accountName(t.toAccountId)}` : ''
 }
 const shownAmount = (t: Transaction) => groupAmountOf(t, props.type, props.ids ?? new Set(), props.cover)
 // ยอดที่แสดงเป็นเฉพาะส่วนที่จ่ายเอง: บอกยอดเต็มกับยอดช่วยออกไว้ด้วย
@@ -64,23 +75,22 @@ const items = (category: string) =>
         <span v-if="itemsFor" class="w-4 text-center text-muted transition-transform" :class="{ 'rotate-90': open.has(r.category), invisible: !r.canOpen }" aria-hidden="true">›</span>
       </component>
 
-      <!-- รายการในหมวดนี้ (ดูอย่างเดียว แก้ไขที่หน้าบัญชี) -->
+      <!-- รายการในหมวดนี้ (แตะไปแก้ไขได้เฉพาะหน้าบัญชี) -->
       <Transition name="expand">
         <div v-if="r.canOpen && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
-        <div v-for="t in items(r.category)" :key="t.id" class="flex items-center gap-3 py-2 text-sm">
+        <component :is="accountId ? NuxtLink : 'div'" v-for="t in items(r.category)" :key="t.id" :to="accountId ? `/tx/${t.id}` : undefined" class="flex items-center gap-3 py-2 text-sm">
           <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ t.note || r.cat.name }}</div>
-            <div class="truncate text-xs text-muted">
-              {{ accountName(t.accountId) }}<template v-if="t.toAccountId"> → {{ accountName(t.toAccountId) }}</template>
-            </div>
+            <div v-if="peerText(t)" class="truncate text-xs text-muted">{{ peerText(t) }}</div>
             <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
+            <FundInfo :tx="t" :account-id="accountId" />
             <div v-if="partial(t)" class="flex flex-wrap gap-x-2 text-xs whitespace-nowrap text-share">
               <span v-if="!t.cashback">เต็ม {{ formatMoney(t.amount) }}</span><span>ช่วยออก {{ formatMoney(t.amount - ownAmount(t)) }}</span>
             </div>
           </div>
-          <span class="flex-none tabular-nums">{{ formatMoney(shownAmount(t)) }}</span>
-        </div>
+          <span class="flex-none tabular-nums">{{ formatMoney(amountFor?.(t, r.category) ?? shownAmount(t)) }}</span>
+        </component>
       </div>
       </Transition>
     </div>

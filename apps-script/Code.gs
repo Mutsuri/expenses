@@ -4,15 +4,16 @@
 
 // คอลัมน์ใหม่ต่อท้ายเสมอ ข้อมูลเก่าในชีตจะได้ไม่เลื่อนช่อง
 const SHEETS = {
-  accounts: ['id', 'bankId', 'name', 'last4', 'openingBalance', 'createdAt', 'updatedAt', 'deleted', 'salary', 'owner'],
-  transactions: ['id', 'date', 'accountId', 'type', 'category', 'amount', 'note', 'createdAt', 'updatedAt', 'deleted', 'toAccountId', 'owner'],
+  accounts: ['id', 'bankId', 'name', 'last4', 'openingBalance', 'createdAt', 'updatedAt', 'deleted', 'salary', 'owner', 'pockets'],
+  transactions: ['id', 'date', 'accountId', 'type', 'category', 'amount', 'note', 'createdAt', 'updatedAt', 'deleted', 'toAccountId', 'owner', 'shared', 'refunds', 'pocket', 'toPocket'],
 }
 // แถวที่ยังไม่มี owner (ก่อนแยกผู้ใช้) และแอปรุ่นเก่าที่ไม่ส่งชื่อผู้ใช้ = ผู้ใช้คนแรก
 const DEFAULT_OWNER = 'mutto'
 // ในชีตเก็บเป็นบาท ในแอปเก็บเป็นสตางค์
-const MONEY = ['openingBalance', 'amount']
+const MONEY = ['openingBalance', 'amount', 'shared']
 const NUMBERS = ['createdAt', 'updatedAt']
 const BOOLEANS = ['deleted', 'salary']
+const JSONS = ['refunds', 'pockets']
 
 function doGet() {
   return json({ ok: true, app: 'จดจ่าย' })
@@ -139,6 +140,7 @@ function formatOf(col) {
 function toCell(col, v) {
   if (MONEY.includes(col)) return (Number(v) || 0) / 100
   if (BOOLEANS.includes(col)) return v ? 'TRUE' : ''
+  if (JSONS.includes(col)) return v && v.length ? JSON.stringify(v) : ''
   return v === undefined || v === null ? '' : v
 }
 
@@ -146,8 +148,18 @@ function fromCell(col, v, tz) {
   if (MONEY.includes(col)) return Math.round(Number(v || 0) * 100)
   if (NUMBERS.includes(col)) return Number(v) || 0
   if (BOOLEANS.includes(col)) return v === true || v === 'TRUE'
+  if (JSONS.includes(col)) return parseJson(v)
   if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd')
   return String(v)
+}
+
+function parseJson(v) {
+  if (!v) return undefined
+  try {
+    return JSON.parse(v)
+  } catch (err) {
+    return undefined
+  }
 }
 
 function json(obj) {

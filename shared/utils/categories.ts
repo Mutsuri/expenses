@@ -12,9 +12,13 @@ export const CATEGORIES: Record<TxType, Category[]> = {
     { id: 'game-buy', name: 'ซื้อเกม', icon: '🎮' },
     { id: 'online-shop', name: 'ซื้อของออนไลน์', icon: '🛒' },
     { id: 'mall-shop', name: 'ซื้อของในห้าง', icon: '🛍️' },
+    // Makro, Tops, Watsons
+    { id: 'household', name: 'ของใช้ / ซูเปอร์', icon: '🧺' },
     { id: 'electricity', name: 'ค่าไฟ', icon: '⚡' },
     { id: 'internet', name: 'เน็ตบ้าน', icon: '🌐' },
     { id: 'mobile', name: 'ค่ามือถือ', icon: '📱' },
+    // Netflix, Spotify, iCloud, ChatGPT
+    { id: 'subscription', name: 'Subscription', icon: '📺' },
     { id: 'food', name: 'อาหาร', icon: '🍜' },
     // แท็กซี่ รถเมล์ MRT BTS
     { id: 'transport', name: 'การเดินทาง', icon: '🚇' },

@@ -21,6 +21,12 @@ export default defineNuxtConfig({
         { name: 'apple-mobile-web-app-capable', content: 'yes' },
         { name: 'apple-mobile-web-app-title', content: 'จดจ่าย' },
       ],
+      script: [
+        // ใส่โหมดสว่าง/มืดก่อนวาดหน้า กันจอกะพริบ (ตรรกะเดียวกับ useTheme)
+        {
+          innerHTML: `(function(){var t;try{t=localStorage.getItem('expenses.theme')}catch(e){}if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t})()`,
+        },
+      ],
       link: [
         // ไอคอนบนหน้าจอโฮม (แปลงจาก .ico ด้วย tools/icons-from-ico.mjs)
         { rel: 'apple-touch-icon', href: `${base}apple-touch-icon.png` },

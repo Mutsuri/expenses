@@ -65,6 +65,7 @@ const cardsDebt = computed(() => cards.value.reduce((s, a) => s + Math.max(0, a.
     <div class="mt-1 -mb-2 text-sm text-muted">สวัสดี {{ displayName }}</div>
     <TopBar title="จดจ่าย">
       <SyncBadge />
+      <ThemeToggle />
       <NuxtLink to="/settings" class="tap grid size-10 place-items-center rounded-full bg-card text-xl shadow-card" aria-label="ตั้งค่า">⚙︎</NuxtLink>
     </TopBar>
 

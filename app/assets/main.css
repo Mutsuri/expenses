@@ -20,24 +20,23 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1013;
-    --card: #181b20;
-    --card-2: #22262d;
-    --text: #eef0f3;
-    --muted: #9aa1ac;
-    --line: #2a2f37;
-    --accent: #5b8cff;
-    --income: #34d399;
-    --expense: #fb7185;
-    --income-soft: #10372a;
-    --expense-soft: #3d1a23;
-    --share: #c4b5fd;
-    --share-soft: #2e1f52;
-    --shadow: none;
-    color-scheme: dark;
-  }
+/* data-theme ใส่โดย useTheme (ตามระบบ หรือตามที่ผู้ใช้เลือก) */
+:root[data-theme='dark'] {
+  --bg: #0e1013;
+  --card: #181b20;
+  --card-2: #22262d;
+  --text: #eef0f3;
+  --muted: #9aa1ac;
+  --line: #2a2f37;
+  --accent: #5b8cff;
+  --income: #34d399;
+  --expense: #fb7185;
+  --income-soft: #10372a;
+  --expense-soft: #3d1a23;
+  --share: #c4b5fd;
+  --share-soft: #2e1f52;
+  --shadow: none;
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -105,10 +104,8 @@
   --shadow-lift: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 28px rgb(0 0 0 / 0.08);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --shadow-lift: 0 0 0 1px rgb(255 255 255 / 0.06), 0 12px 28px rgb(0 0 0 / 0.45);
-  }
+:root[data-theme='dark'] {
+  --shadow-lift: 0 0 0 1px rgb(255 255 255 / 0.06), 0 12px 28px rgb(0 0 0 / 0.45);
 }
 
 @layer components {

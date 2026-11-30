@@ -2,10 +2,10 @@
 import type { CycleRow } from '#shared/utils/history'
 import { fundOf } from '#shared/utils/stats'
 
-// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน, carry: เงินสดจากเดือนที่แล้ว
-withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; carry?: number; incomeParts?: { label: string; value: number }[] }>(), {
+// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน (from: ที่มาย่อย), lastIn: เงินเดือนที่แล้วที่อยู่ในรายรับของรอบ (แยกออก)
+withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; lastIn?: number; incomeParts?: { label: string; value: number; from?: { label: string; value: number }[] }[] }>(), {
   netted: 0,
-  carry: 0,
+  lastIn: 0,
   incomeParts: () => [],
 })
 </script>
@@ -14,9 +14,14 @@ withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; car
   <div class="card grid grid-cols-2 gap-2.5">
     <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
       <div class="text-[13px] text-muted">{{ credit ? 'CashBack' : 'รายรับ' }}</div>
-      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="carry + row.summary.income + netted" /></div>
+      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="row.summary.income + netted - lastIn" /></div>
       <div v-if="incomeParts.length" class="mt-0.5 text-xs tabular-nums text-muted">
-        <div v-for="p in incomeParts" :key="p.label">{{ p.label }} <CountUp :value="p.value" /></div>
+        <div v-for="p in incomeParts" :key="p.label">
+          {{ p.label }} <CountUp :value="p.value" />
+          <div v-for="f in p.from ?? []" :key="f.label" class="flex justify-between gap-2 pl-2 text-[11px] leading-4">
+            <span class="min-w-0">• {{ f.label }}</span><CountUp class="flex-none" :value="f.value" />
+          </div>
+        </div>
       </div>
       <div v-if="netted" class="text-xs tabular-nums text-muted">หักในรายการแล้ว <CountUp :value="netted" /></div>
     </div>

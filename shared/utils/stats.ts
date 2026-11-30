@@ -519,6 +519,12 @@ export function accountRest(account: Account, txs: Transaction[], c: Span, salar
   return { remain: ended - sent, bill: carriedIn([account], mine, c.start) - ended, advance: s.refunded - s.moved - sent }
 }
 
+/**
+ * เงินจากเดือนที่แล้วของภาพรวม: เงินในบัญชี (carried = ผลรวมของแต่ละบัญชี) − บัตรที่รูดก่อนรอบนี้แต่ยังไม่จ่าย
+ * รายจ่ายของบัตรนับไปในรอบก่อนแล้ว เงินที่กันไว้จ่ายจึงไม่ใช่เงินเหลือ
+ */
+export const unpaidBefore = (cards: Account[], txs: Transaction[], start: string): number => Math.max(0, -carriedIn(cards, txs, start))
+
 /** เงินจากเดือนที่แล้วที่ไม่มีรายการให้ดู: ที่มาแต่ละก้อน */
 export const restParts = (r: AccountRest): { label: string; value: number }[] =>
   [

@@ -19,13 +19,13 @@ const main = computed(() => {
 })
 const allExtras = computed(() =>
   [
-    { label: 'รับไว้จ่ายบัตร', value: fund.value.in, color: 'text-accent', out: false },
-    { label: 'คืนเงิน/ช่วยออก', value: props.summary.refunded, color: 'text-share', out: false },
-    { label: 'โอนไปจ่ายบัตร', value: fund.value.out, color: 'text-accent', out: true },
+    { label: 'รับไว้จ่ายบัตร', value: fund.value.in, color: 'text-accent' },
+    { label: 'คืนเงิน/ช่วยออก', value: props.summary.refunded, color: 'text-share' },
+    { label: 'โอนไปจ่ายบัตร', value: fund.value.out, color: 'text-accent' },
   ].filter((x) => x.value),
 )
-// ไม่มีเงินออก (เช่น บัญชีพักเงินจ่ายบัตร): เหลือรอบนี้ซ้ำกับคงเหลือ ไม่ต้องแสดง แต่บัญชีที่มีรับจ่ายปกติแสดงเสมอ
-const hasOut = computed(() => main.value.length > 0 || allExtras.value.some((x) => x.out))
+// ยังไม่มีรายจ่ายในรอบ: เหลือรอบนี้ซ้ำกับคงเหลือ ไม่ต้องแสดง
+const hasOut = computed(() => !!props.summary.expense)
 // จากเดือนที่แล้ว รับ จ่าย แล้วตามด้วยยอดเสริม ปิดด้วยเหลือรอบนี้
 const columns = computed(() => [
   ...main.value,

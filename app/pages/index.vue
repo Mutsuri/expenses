@@ -59,8 +59,6 @@ const spend = computed(() => {
 const reserve = computed(() =>
   cardReserve(netTxs.value, new Set(others.value.map((a) => a.id)), new Set(cards.value.map((a) => a.id))),
 )
-// รับ = รายรับรอบนี้ + เงินเหลือจากเดือนที่แล้ว (หน้าภาพรวมแยกก้อนให้ดู)
-const carry = computed(() => others.value.reduce((s, a) => s + a.fromLast + a.rest.remain + a.rest.bill, 0))
 // บิลที่สรุปแล้ว (ตั้งแต่วันที่ 26) และยังไม่จ่าย = ค้างชำระ ก่อนหน้านั้นเป็นยอดใช้ไปของรอบบิล
 const cardsDue = computed(() => cards.value.reduce((s, a) => s + (a.bill?.due ?? 0), 0))
 const cardsCurrent = computed(() => cards.value.reduce((s, a) => s + (a.bill?.current ?? 0), 0))
@@ -97,7 +95,7 @@ const cardsCurrent = computed(() => cards.value.reduce((s, a) => s + (a.bill?.cu
           </div>
           <div class="mt-0.5 text-[22px] font-bold tabular-nums">฿<CountUp :value="totalBalance - reserve" /></div>
           <div class="mt-0.5 flex flex-wrap gap-x-3 text-sm font-semibold tabular-nums">
-            <span class="text-income">รับ <CountUp :value="carry + total.income" /></span>
+            <span class="text-income">รับ <CountUp :value="total.income" /></span>
             <span class="text-expense">จ่าย <CountUp :value="spend.total" /></span>
           </div>
           <!-- เว้นเหนือและใต้บรรทัดบัตรเท่ากัน (pt-3 กับ pb-3 ของการ์ด) -->

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseMoney, formatMoney } from '../shared/utils/format'
-import { accountCategoryOf, accountRest, accountSummary, restParts, balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, joinPockets, toPocketParts, txInPocket, receivedFromCarry, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, restParts, unpaidBefore, balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, joinPockets, toPocketParts, txInPocket, receivedFromCarry, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
 
 const acc: Account = { id: 'a', bankId: 'kbank', name: 'หลัก', last4: '', openingBalance: 100_00, createdAt: 0, updatedAt: 0 }
 const tx = (p: Partial<Transaction>): Transaction => ({
@@ -692,5 +692,28 @@ describe('accountRest (เหลือรอบนี้ตรงกับคง
       { label: 'เงินเหลือสิ้นรอบก่อน', value: 70_19 },
       { label: 'เหลือจากโอนมาจ่ายบิล', value: 180_99 },
     ])
+  })
+})
+
+describe('unpaidBefore (บัตรที่รูดก่อนรอบนี้แต่ยังไม่จ่าย)', () => {
+  const card: Account = { ...acc, id: 'c', bankId: 'credit', openingBalance: 0 }
+  const buy = tx({ accountId: 'c', amount: 4798_00, date: '2026-12-01' })
+  const pay = tx({ type: 'transfer', category: 'card-pay@2026-12-25', accountId: 'b', toAccountId: 'c', amount: 4798_00, date: '2026-12-26' })
+
+  it('ไม่นับเงินที่กันไว้จ่ายบัตรเป็นเงินเหลือ และจ่ายบิลหลังขึ้นรอบแล้วหักที่บัญชีแทน', () => {
+    expect(unpaidBefore([card], [buy], '2026-11-25')).toBe(0)
+    expect(unpaidBefore([card], [buy], '2026-12-25')).toBe(4798_00)
+    expect(unpaidBefore([card], [buy, pay], '2026-12-25')).toBe(0)
+  })
+
+  it('จ่ายบิลก่อนหรือหลังเปิดดู เงินเดือนที่แล้วเท่ากัน', () => {
+    const b: Account = { ...acc, id: 'b', openingBalance: 5000_00 }
+    const c = { start: '2026-12-25', end: '2027-01-24' }
+    const total = (list: Transaction[]) => {
+      const r = accountRest(b, list, c, new Set(), accountSummary(b, list, c, new Set()))
+      return r.remain + r.bill - unpaidBefore([card], list, c.start)
+    }
+    expect(total([buy])).toBe(202_00)
+    expect(total([buy, pay])).toBe(202_00)
   })
 })

@@ -9,7 +9,7 @@ import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay } from '#shared/utils/format'
 import { CARD_PAY, CARRY, categoryById, type TxType } from '#shared/utils/categories'
 import { activePlans } from '#shared/utils/installment'
-import { accountRest, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carryTransfers, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, restParts, sharedPending, totalSpend, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { accountRest, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carryTransfers, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, restParts, sharedPending, totalSpend, unpaidBefore, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, cycleSettings } = useStore()
 
@@ -85,13 +85,14 @@ const advance = computed(() => sharedPending(inCycle(cardTxs.value, cycle.value)
 const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(cardTxs.value, cycle.value), creditIds.value)))
 // ยอดเงินรวมไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว ณ สิ้นรอบ
 const reserve = computed(() => cardReserve(netTxs.value.filter((t) => t.date <= cycle.value.end), bankIds.value, creditIds.value))
-// รายรับรวมนับเงินเหลือจากเดือนที่แล้วด้วย (ที่โอนมาใช้รอบนี้ และที่อยู่ในบัญชีเดิม) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
+// เงินเหลือจากเดือนที่แล้ว แสดงแยกจากรายรับของรอบ (ที่โอนมาใช้รอบนี้ และที่อยู่ในบัญชีเดิม) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
 const carried = computed(() => bankAccounts.value.flatMap((a) => carryTransfers(a, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value)))
 const lastOf = (id: string) => carried.value.reduce((s, x) => (x.tx.toAccountId === id ? s + x.amount : s), 0)
 const rests = computed(() => new Map(bank.value.rows.map((r) => [r.account.id, accountRest(r.account, netTxs.value, cycle.value, salaryIds.value, r.summary)])))
-const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0) + [...rests.value.values()].reduce((s, r) => s + r.remain + r.bill, 0))
+const unpaid = computed(() => unpaidBefore(creditAccounts.value as Account[], netTxs.value, cycle.value.start))
+const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0) + [...rests.value.values()].reduce((s, r) => s + r.remain + r.bill, 0) - unpaid.value)
 const incomeExtra = (category: string) =>
-  category === CARRY ? bank.value.rows.flatMap((r) => restParts(rests.value.get(r.account.id)!).map((x) => ({ ...x, label: `${r.account.name || bankById(r.account.bankId).name} · ${x.label}` }))) : []
+  category === CARRY ? [...bank.value.rows.flatMap((r) => restParts(rests.value.get(r.account.id)!).map((x) => ({ ...x, label: `${r.account.name || bankById(r.account.bankId).name} · ${x.label}` }))), ...(unpaid.value ? [{ label: 'หักบัตรรอบก่อนที่ยังไม่จ่าย', value: -unpaid.value }] : [])] : []
 const incomeItems = computed(() => (type: TxType, category: string) => (category === CARRY ? carried.value.map((x) => x.tx) : bankItems.value(type, category)))
 const incomeAmount = (t: Transaction, category: string) => (category === CARRY ? carried.value.find((x) => x.tx.id === t.id)?.amount : undefined)
 const bankByCategory = computed(() => {
@@ -116,8 +117,6 @@ const spendItems = (type: TxType, category: string) => [
   ...(spendView.value === 'card' ? [] : bankItems.value(type, category)),
   ...(spendView.value === 'bank' ? [] : cardCategoryItems.value(type, category)),
 ]
-// ยอดรวมของหมวดที่แสดง (ไว้หลังหัวข้อ)
-const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) => (c.type === type ? sum + c.amount : sum), 0)
 </script>
 
 <template>
@@ -136,11 +135,8 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
           <div class="mt-3 grid grid-cols-2 gap-2.5">
             <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
               <div class="text-[13px] text-muted">รายรับรวม</div>
-              <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="carry + bank.total.income" /></div>
-              <div v-if="carry" class="text-xs tabular-nums text-muted">
-                <div>จากเดือนที่แล้ว <CountUp :value="carry" /></div>
-                <div>รับรอบนี้ <CountUp :value="bank.total.income" /></div>
-              </div>
+              <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="bank.total.income" /></div>
+              <div v-if="carry" class="text-xs tabular-nums text-muted">จากเดือนที่แล้ว <CountUp :value="carry" /></div>
             </div>
             <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">
               <div class="text-[13px] text-muted">รายจ่ายรวม</div>
@@ -155,7 +151,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
             <span class="font-semibold text-share">🤝 ได้คืนจากคนช่วยออก</span>
             <b class="text-share"><CountUp :value="bank.total.refunded" /></b>
           </div>
-          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) รายรับรวมมีเงินเหลือจากเดือนที่แล้ว ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
+          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) เงินเหลือจากเดือนที่แล้วแสดงแยกจากรายรับ ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
         </section>
 
         <section v-if="creditAccounts.length" class="card rise mt-2.5" style="--i: 2">
@@ -276,7 +272,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
       </div>
 
       <div class="lg:col-start-1 lg:row-start-2">
-        <div class="section-title"><span>🏦 รายรับแยกตามหมวด <span class="tabular-nums">(<CountUp :value="sumOf(bankByCategory, 'income')" />)</span></span></div>
+        <div class="section-title"><span>🏦 รายรับแยกตามหมวด <span class="tabular-nums">(<CountUp :value="bank.total.income" />)</span></span></div>
         <CategoryBreakdown :summary="bankByCategory" type="income" :items-for="incomeItems" :ids="bankIds" :cover="cover" :amount-for="incomeAmount" :extra-for="incomeExtra" />
         <div class="section-title"><span>💸 รายจ่ายแยกตามหมวด <span class="tabular-nums">(<CountUp :value="spendShown" />)</span></span></div>
         <div v-if="creditAccounts.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="รายจ่ายแยกตามหมวดของ">

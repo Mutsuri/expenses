@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { cashbackIdOf } from '#shared/utils/cashback'
-import { cardFundCategory, cardPayCategory } from '#shared/utils/card'
+import { cardBill, cardFundCategory, cardPayCategory } from '#shared/utils/card'
 import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
@@ -12,7 +12,7 @@ import { bankById } from '#shared/utils/banks'
 const props = defineProps<{ initial?: Transaction; accountId?: string; type?: TxKind; toAccountId?: string }>()
 // months: จดเป็นรายการผ่อน (เฉพาะรายจ่ายใหม่บนบัตรเครดิต), cashback: ยอด CashBack ที่ได้จากรายจ่ายนี้ (ไม่มี = ลบของเดิม)
 const emit = defineEmits<{ save: [value: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months?: number, cashback?: number] }>()
-const { state, funding, hasSalary } = useStore()
+const { state, funding, hasSalary, netTxs } = useStore()
 // ผู้ใช้ที่ไม่มีเงินเดือนไม่ต้องมีหมวดเงินเดือน, รายรับของบัตรเครดิตมีแค่ CashBack
 const categories = computed(() => ({
   expense: CATEGORIES.expense,
@@ -92,6 +92,18 @@ const payCategory = computed(() => {
   return cardPayCategory(card, state.transactions, date.value)
 })
 const payStatement = computed(() => payCategory.value.split('@')[1])
+// กดชำระบัตร: เติมยอดบิลที่ค้างให้ (แก้เองได้ เปลี่ยนบัตรแล้วเติมใหม่เฉพาะเมื่อยังไม่ได้แก้)
+let autoAmount = ''
+watch(
+  toAccountId,
+  (id) => {
+    if (props.initial || !props.toAccountId || amount.value !== autoAmount) return
+    const card = toCredit.value ? state.accounts.find((a) => a.id === id) : undefined
+    const due = card ? cardBill(card, netTxs.value, todayISO()).due : 0
+    amount.value = autoAmount = due ? formatMoney(due).replace(/,/g, '') : ''
+  },
+  { immediate: true },
+)
 // โอนเพื่อเอาไปจ่ายบัตร (เช่น บัญชีเงินเดือน → บัญชีรอง): นับรอบเดียวกับบิล ไม่ใช่รอบที่โอน
 const creditAccounts = computed(() => state.accounts.filter(isCredit))
 const forCard = ref(!!props.initial && isCardFund(props.initial))

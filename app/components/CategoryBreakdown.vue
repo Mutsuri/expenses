@@ -15,13 +15,15 @@ const props = defineProps<{
   accountId?: string
   /** จำนวนที่แสดงของรายการ (ไม่คืนค่า = ยอดตามปกติ) */
   amountFor?: (t: Transaction, category: string) => number | undefined
+  /** แถวอธิบายยอดในหมวดที่ไม่มีรายการให้ดู */
+  extraFor?: (category: string) => { label: string; value: number }[]
 }>()
 const { state } = useStore()
 
 const rows = computed(() => {
   const list = props.summary.byCategory.filter((c) => c.type === props.type)
   const total = list.reduce((s, c) => s + c.amount, 0)
-  return list.map((c) => ({ ...c, canOpen: !!props.itemsFor?.(c.type, c.category).length, cat: categoryById(c.type, c.category), pct: total ? (c.amount / total) * 100 : 0 }))
+  return list.map((c) => ({ ...c, canOpen: !!props.itemsFor?.(c.type, c.category).length || !!props.extraFor?.(c.category).length, cat: categoryById(c.type, c.category), pct: total ? (c.amount / total) * 100 : 0 }))
 })
 
 // หมวดที่ขยายอยู่ (เปิดได้หลายหมวดพร้อมกัน)
@@ -78,6 +80,9 @@ const items = (category: string) =>
       <!-- รายการในหมวดนี้ (แตะไปแก้ไขได้เฉพาะหน้าบัญชี) -->
       <Transition name="expand">
         <div v-if="r.canOpen && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
+        <div v-for="x in extraFor?.(r.category) ?? []" :key="x.label" class="flex items-center justify-between gap-3 py-2 text-sm">
+          <span>{{ x.label }}</span><span class="flex-none tabular-nums">{{ formatMoney(x.value) }}</span>
+        </div>
         <component :is="accountId ? NuxtLink : 'div'" v-for="t in items(r.category)" :key="t.id" :to="accountId ? `/tx/${t.id}` : undefined" class="flex items-center gap-3 py-2 text-sm">
           <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
           <div class="min-w-0 flex-1">

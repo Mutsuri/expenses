@@ -3,7 +3,11 @@ import type { CycleRow } from '#shared/utils/history'
 import { fundOf } from '#shared/utils/stats'
 
 // credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน, carry: เงินสดจากเดือนที่แล้ว
-withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; carry?: number; incomeParts?: { label: string; value: number }[] }>(), { netted: 0, carry: 0, incomeParts: () => [] })
+withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; carry?: number; incomeParts?: { label: string; value: number }[] }>(), {
+  netted: 0,
+  carry: 0,
+  incomeParts: () => [],
+})
 </script>
 
 <template>

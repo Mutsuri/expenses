@@ -3,12 +3,13 @@
 // บัญชี: ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับหมวดเงินเดือน)
 // บัตรเครดิต: ยอดใช้ไปและ CashBack ของบัตรทุกใบ ส่วนที่จ่ายเองนับในรายจ่ายรวมด้วย
 import { bankById } from '#shared/utils/banks'
+import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
 import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
 import { formatDay } from '#shared/utils/format'
 import { CARD_PAY, CARRY, categoryById, type TxType } from '#shared/utils/categories'
 import { activePlans } from '#shared/utils/installment'
-import { accountRest, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carryTransfers, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, sharedPending, totalSpend, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { accountRest, cardDebt, cardOwnSpend, cardPayCover, cardReserve, carryTransfers, groupCategoryOf, ignoreCashShare, inCycle, inOverview, isCash, isCredit, overview, ownAmount, restParts, sharedPending, totalSpend, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, cycleSettings } = useStore()
 
@@ -43,6 +44,12 @@ const debtOf = (id: string) => {
   const card = state.accounts.find((a) => a.id === id)
   return card ? cardDebt(card, netTxs.value, todayISO()) : 0
 }
+// บิลที่สรุปแล้วและยังไม่จ่าย (ตั้งแต่วันที่ 26)
+const dueOf = (id: string) => {
+  const card = state.accounts.find((a) => a.id === id)
+  return card ? cardBill(card, netTxs.value, todayISO()).due : 0
+}
+const anyDue = computed(() => creditAccounts.value.some((a) => dueOf(a.id) > 0))
 const splitOf = (ids: ReadonlySet<string>) => {
   let spent = 0
   let shared = 0
@@ -78,10 +85,13 @@ const advance = computed(() => sharedPending(inCycle(cardTxs.value, cycle.value)
 const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(cardTxs.value, cycle.value), creditIds.value)))
 // ยอดเงินรวมไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว ณ สิ้นรอบ
 const reserve = computed(() => cardReserve(netTxs.value.filter((t) => t.date <= cycle.value.end), bankIds.value, creditIds.value))
-// รายรับรวมนับเงินเหลือเดือนที่แล้วที่โอนมาใช้รอบนี้ (มีรายการโอนให้ดู) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
+// รายรับรวมนับเงินเหลือจากเดือนที่แล้วด้วย (ที่โอนมาใช้รอบนี้ และที่อยู่ในบัญชีเดิม) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
 const carried = computed(() => bankAccounts.value.flatMap((a) => carryTransfers(a, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value)))
 const lastOf = (id: string) => carried.value.reduce((s, x) => (x.tx.toAccountId === id ? s + x.amount : s), 0)
-const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0))
+const rests = computed(() => new Map(bank.value.rows.map((r) => [r.account.id, accountRest(r.account, netTxs.value, cycle.value, salaryIds.value, r.summary)])))
+const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0) + [...rests.value.values()].reduce((s, r) => s + r.remain + r.bill, 0))
+const incomeExtra = (category: string) =>
+  category === CARRY ? bank.value.rows.flatMap((r) => restParts(rests.value.get(r.account.id)!).map((x) => ({ ...x, label: `${r.account.name || bankById(r.account.bankId).name} · ${x.label}` }))) : []
 const incomeItems = computed(() => (type: TxType, category: string) => (category === CARRY ? carried.value.map((x) => x.tx) : bankItems.value(type, category)))
 const incomeAmount = (t: Transaction, category: string) => (category === CARRY ? carried.value.find((x) => x.tx.id === t.id)?.amount : undefined)
 const bankByCategory = computed(() => {
@@ -145,7 +155,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
             <span class="font-semibold text-share">🤝 ได้คืนจากคนช่วยออก</span>
             <b class="text-share"><CountUp :value="bank.total.refunded" /></b>
           </div>
-          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) รายรับรวมมีเงินเหลือจากเดือนที่แล้วเฉพาะที่โอนมาใช้รอบนี้ ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
+          <p class="mt-2 text-xs text-muted">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) รายรับรวมมีเงินเหลือจากเดือนที่แล้ว ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
         </section>
 
         <section v-if="creditAccounts.length" class="card rise mt-2.5" style="--i: 2">
@@ -172,7 +182,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
             </div>
           </div>
           <div class="mt-2.5 flex justify-between px-1 text-sm">
-            <span class="text-muted">ค้างชำระรวม (ถึงวันนี้)</span>
+            <span class="text-muted">{{ anyDue ? 'ค้างชำระรวม (ถึงวันนี้)' : 'ใช้ไปรอบบิลนี้รวม' }}</span>
             <b class="tabular-nums"><CountUp :value="totalDebt" /></b>
           </div>
         </section>
@@ -191,7 +201,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
                 <div class="text-[17px] font-bold tabular-nums"><CountUp :value="r.summary.closing" /></div>
               </div>
             </div>
-            <AccountFlow :summary="r.summary" :from-last="lastOf(r.account.id)" v-bind="accountRest(r.account, netTxs, cycle, salaryIds, r.summary)" />
+            <AccountFlow :summary="r.summary" :from-last="lastOf(r.account.id)" :rest="rests.get(r.account.id)" />
           </div>
         </div>
         <div v-else class="card text-center text-sm text-muted">ยังไม่มีบัญชีในภาพรวม</div>
@@ -210,7 +220,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
                 <BankLogo :bank-id="r.account.bankId" />
                 <div class="min-w-0 flex-1">
                   <div class="truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
-                  <div v-if="debtOf(r.account.id) > 0" class="text-[13px] tabular-nums text-muted">ค้างชำระ <CountUp :value="debtOf(r.account.id)" /></div>
+                  <div v-if="debtOf(r.account.id) > 0" class="text-[13px] tabular-nums text-muted">{{ dueOf(r.account.id) ? 'ค้างชำระ' : 'รอบบิลนี้' }} <CountUp :value="debtOf(r.account.id)" /></div>
                   <div v-if="r.summary.income + nettedOf(new Set([r.account.id]))" class="pop mt-1 w-fit rounded-full bg-income px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">💸 CashBack +<CountUp :value="r.summary.income + nettedOf(new Set([r.account.id]))" /></div>
                   <div v-if="cardSplit(r.account.id).shared" class="pop mt-1 inline-flex flex-wrap gap-x-1.5 rounded-full bg-share px-2.5 py-0.5 text-[13px] font-semibold tabular-nums text-card">
                     <span>🤝 ช่วยออก <CountUp :value="cardSplit(r.account.id).shared" /></span><span>· จ่ายเอง <CountUp :value="cardSplit(r.account.id).own - r.summary.income" /></span>
@@ -267,7 +277,7 @@ const sumOf = (s: CycleSummary, type: TxType) => s.byCategory.reduce((sum, c) =>
 
       <div class="lg:col-start-1 lg:row-start-2">
         <div class="section-title"><span>🏦 รายรับแยกตามหมวด <span class="tabular-nums">(<CountUp :value="sumOf(bankByCategory, 'income')" />)</span></span></div>
-        <CategoryBreakdown :summary="bankByCategory" type="income" :items-for="incomeItems" :ids="bankIds" :cover="cover" :amount-for="incomeAmount" />
+        <CategoryBreakdown :summary="bankByCategory" type="income" :items-for="incomeItems" :ids="bankIds" :cover="cover" :amount-for="incomeAmount" :extra-for="incomeExtra" />
         <div class="section-title"><span>💸 รายจ่ายแยกตามหมวด <span class="tabular-nums">(<CountUp :value="spendShown" />)</span></span></div>
         <div v-if="creditAccounts.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="รายจ่ายแยกตามหมวดของ">
           <button

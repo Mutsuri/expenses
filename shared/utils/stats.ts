@@ -495,21 +495,31 @@ export function accountSummary(account: Account, txs: Transaction[], c: Span, sa
   return { ...s, expense: s.expense - sent, net: s.net + sent, moved: s.moved - sent, byCategory }
 }
 
-/**
- * ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ: carry = เงินเดือนที่แล้วที่ยังอยู่ในบัญชี (ไม่รวมที่โอนออกไปแล้ว),
- * advance = เงินที่ออกแทนคนอื่น (จ่ายเต็ม แต่รายจ่ายนับเฉพาะส่วนตัวเอง)
- * carry + รับ + ได้คืน − จ่าย − advance = คงเหลือ / บัญชีเงินเดือนและบัตรเครดิตไม่คิด
- */
-export function accountRest(account: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>, s: CycleSummary): { carry: number; advance: number } {
-  if (salaryIds.has(account.id) || isCredit(account)) return { carry: 0, advance: 0 }
-  const mine = txs.filter((t) => involves(t, account.id))
-  const sent = carrySpent(account, mine, c, salaryIds).reduce((sum, x) => sum + x.amount, 0)
-  return { carry: carriedIn([account], mine, c.start) - sent, advance: s.refunded - s.moved - sent }
+/** ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ: remain + bill + รับ + ได้คืน − จ่าย − advance = คงเหลือ */
+export interface AccountRest {
+  /** เงินเหลือสิ้นรอบก่อนตามวันที่จริง (ไม่รวมที่โอนออกไปแล้ว) */
+  remain: number
+  /** เงินที่โอนมาจ่ายบิลรอบก่อน − ที่จ่ายบิลไป หลังขึ้นรอบใหม่ (นับเป็นของรอบก่อน แต่เงินอยู่ในบัญชี) */
+  bill: number
+  /** เงินที่ออกแทนคนอื่น (จ่ายเต็ม แต่รายจ่ายนับเฉพาะส่วนตัวเอง) */
+  advance: number
 }
 
-/** เงินสดที่เหลือจากเดือนที่แล้ว แสดงรวมในรับของเงินสด (บัญชีอื่นนับเฉพาะก้อนที่โอนมา) */
-export const cashCarry = (account: Account, txs: Transaction[], start: string): number =>
-  isCash(account) ? carriedIn([account], txs.filter((t) => involves(t, account.id)), start) : 0
+/** บัญชีเงินเดือนและบัตรเครดิตไม่คิด */
+export function accountRest(account: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>, s: CycleSummary): AccountRest {
+  if (salaryIds.has(account.id) || isCredit(account)) return { remain: 0, bill: 0, advance: 0 }
+  const mine = txs.filter((t) => involves(t, account.id))
+  const sent = carrySpent(account, mine, c, salaryIds).reduce((sum, x) => sum + x.amount, 0)
+  const ended = balanceOf(account, mine.filter((t) => t.date < c.start))
+  return { remain: ended - sent, bill: carriedIn([account], mine, c.start) - ended, advance: s.refunded - s.moved - sent }
+}
+
+/** เงินจากเดือนที่แล้วที่ไม่มีรายการให้ดู: ที่มาแต่ละก้อน */
+export const restParts = (r: AccountRest): { label: string; value: number }[] =>
+  [
+    { label: 'เงินเหลือสิ้นรอบก่อน', value: r.remain },
+    { label: r.bill > 0 ? 'เหลือจากโอนมาจ่ายบิล' : 'จ่ายบิลรอบก่อน', value: r.bill },
+  ].filter((x) => x.value)
 
 /** หมวดของรายการเมื่อมองจากบัญชีเดียว (null = ไม่นับ) ตรงกับที่ summarize ใช้ ไว้ขยายดูรายการในหมวด */
 export function accountCategoryOf(t: Transaction, accountId: string, salaryIds: ReadonlySet<string> = new Set()): { type: TxType; category: string } | null {

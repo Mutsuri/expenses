@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseMoney, formatMoney } from '../shared/utils/format'
-import { accountCategoryOf, accountRest, accountSummary, cashCarry, balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, joinPockets, toPocketParts, txInPocket, receivedFromCarry, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, restParts, balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, joinPockets, toPocketParts, txInPocket, receivedFromCarry, pocketBalance, signedFor, txDate, inOverview, cardOwnSpend, cardReserve, carriedIn, totalSpend, overview, ownAmount, refundsWhole, ignoreCashShare, sharedPending, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
 
 const acc: Account = { id: 'a', bankId: 'kbank', name: 'หลัก', last4: '', openingBalance: 100_00, createdAt: 0, updatedAt: 0 }
 const tx = (p: Partial<Transaction>): Transaction => ({
@@ -642,8 +642,8 @@ describe('accountSummary (โอนออกจากเงินเดือน
   })
 })
 
-describe('cashCarry (เงินสดจากเดือนที่แล้ว)', () => {
-  it('เดือนที่แล้ว + คืนเงิน − จ่าย = คงเหลือ เฉพาะเงินสด', () => {
+describe('accountRest ของเงินสด', () => {
+  it('เดือนที่แล้ว + คืนเงิน − จ่าย = คงเหลือ', () => {
     const cash: Account = { ...acc, id: 'cash', bankId: 'cash', openingBalance: 100_00 }
     const c = { start: '2026-11-25', end: '2026-12-24' }
     const list = [
@@ -651,14 +651,14 @@ describe('cashCarry (เงินสดจากเดือนที่แล�
       tx({ amount: 38_00, shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }], date: '2026-11-30' }),
     ]
     const s = accountSummary(cash, list, c, new Set())
-    expect(cashCarry(cash, list, c.start)).toBe(100_00)
-    expect(cashCarry(cash, list, c.start) + s.net + s.refunded).toBe(balanceOf(cash, list))
-    expect(cashCarry({ ...cash, bankId: 'kbank' }, list, c.start)).toBe(0)
+    const r = accountRest(cash, list, c, new Set(), s)
+    expect(r).toMatchObject({ remain: 100_00, bill: 0, advance: 0 })
+    expect(r.remain + s.net + s.refunded).toBe(balanceOf(cash, list))
   })
 })
 
 describe('accountRest (เหลือรอบนี้ตรงกับคงเหลือ)', () => {
-  const k: Account = { ...acc, openingBalance: 251_18 }
+  const k: Account = { ...acc, openingBalance: 70_19 }
   const b: Account = { ...acc, id: 'b', openingBalance: 833_48 }
   const c = { start: '2026-11-25', end: '2026-12-24' }
   const sal = new Set(['sal'])
@@ -668,19 +668,29 @@ describe('accountRest (เหลือรอบนี้ตรงกับคง
     tr({ accountId: 'sal', toAccountId: 'a', amount: 6050_00 }),
     tr({ toAccountId: 'b', category: 'card-fund@2026-12-25', amount: 3298_00 }),
     tx({ amount: 1930_82, date: '2026-11-28' }),
-    tx({ amount: 38_00, shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }], date: '2026-11-30' }),
+    tx({ amount: 38_00, note: 'ทาร์ตไข่', shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }], date: '2026-11-30' }),
+    // บิลรอบก่อน: โอนมา 6,000 จ่ายจริง 5,819.01
+    tr({ accountId: 'sal', toAccountId: 'a', category: 'card-fund@2026-11-25', amount: 6000_00, date: '2026-11-26' }),
+    tr({ toAccountId: 'c', category: 'card-pay@2026-11-25', amount: 5819_01, date: '2026-11-26' }),
   ]
   const left = (a: Account) => {
     const s = accountSummary(a, list, c, sal)
     const r = accountRest(a, list, c, sal, s)
-    return { ...r, net: r.carry + s.net + s.refunded - r.advance }
+    return { ...r, net: r.remain + r.bill + s.net + s.refunded - r.advance }
   }
 
   it('บัญชีที่รับเงินเดือนที่แล้วมา', () => {
-    expect(left(k)).toEqual({ carry: 251_18, advance: 38_00, net: balanceOf(k, list.filter((t) => involves(t, 'a'))) })
+    expect(left(k)).toEqual({ remain: 70_19, bill: 180_99, advance: 38_00, net: balanceOf(k, list.filter((t) => involves(t, 'a'))) })
   })
 
   it('บัญชีที่โอนเงินเดือนที่แล้วออก ไม่เหลือเงินเดิม', () => {
-    expect(left(b)).toEqual({ carry: 0, advance: 0, net: 3298_00 })
+    expect(left(b)).toEqual({ remain: 0, bill: 0, advance: 0, net: 3298_00 })
+  })
+
+  it('บรรทัดแจกแจง', () => {
+    expect(restParts(left(k))).toEqual([
+      { label: 'เงินเหลือสิ้นรอบก่อน', value: 70_19 },
+      { label: 'เหลือจากโอนมาจ่ายบิล', value: 180_99 },
+    ])
   })
 })

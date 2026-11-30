@@ -2,7 +2,10 @@
 import { formatCycleLong, formatCycleShort, formatMoney, formatMoneyCompact } from '#shared/utils/format'
 import type { CycleRow } from '#shared/utils/history'
 
-const props = defineProps<{ rows: CycleRow[]; selected: string }>()
+// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป
+const props = defineProps<{ rows: CycleRow[]; selected: string; credit?: boolean }>()
+const incomeLabel = computed(() => (props.credit ? 'CashBack' : 'รายรับ'))
+const expenseLabel = computed(() => (props.credit ? 'ใช้ไป' : 'รายจ่าย'))
 const emit = defineEmits<{ select: [key: string] }>()
 
 // เก่าสุดอยู่ซ้าย สูงสุด 12 รอบ
@@ -36,10 +39,10 @@ function bar(x: number, v: number) {
 <template>
   <div class="card">
     <div class="mb-1.5 flex items-center gap-3.5 text-[13px]">
-      <span><i class="mr-[5px] inline-block size-2.5 rounded-[3px] bg-income align-[-1px]" />รายรับ</span>
-      <span><i class="mr-[5px] inline-block size-2.5 rounded-[3px] bg-expense align-[-1px]" />รายจ่าย</span>
+      <span><i class="mr-[5px] inline-block size-2.5 rounded-[3px] bg-income align-[-1px]" />{{ incomeLabel }}</span>
+      <span><i class="mr-[5px] inline-block size-2.5 rounded-[3px] bg-expense align-[-1px]" />{{ expenseLabel }}</span>
     </div>
-    <svg :viewBox="`0 0 ${W} ${H + 24}`" class="block h-auto w-full" role="img" aria-label="กราฟรายรับรายจ่ายแต่ละรอบ" @mouseleave="hovered = null">
+    <svg :viewBox="`0 0 ${W} ${H + 24}`" class="block h-auto w-full" role="img" :aria-label="`กราฟ${incomeLabel} ${expenseLabel}แต่ละรอบ`" @mouseleave="hovered = null">
       <line :x1="0" :x2="W" :y1="H" :y2="H" class="stroke-line" />
       <!-- กด/ชี้ได้ทั้งช่อง (แท่ง + ชื่อเดือน) รอบที่ดูอยู่เข้ม รอบอื่นจางลง -->
       <g
@@ -92,11 +95,11 @@ function bar(x: number, v: number) {
       <b class="mb-2 block">รอบ{{ formatCycleLong(active.cycle.key) }}</b>
       <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm min-[420px]:grid-cols-4">
         <div>
-          <dt class="text-xs text-muted">รายรับ</dt>
+          <dt class="text-xs text-muted">{{ incomeLabel }}</dt>
           <dd class="font-semibold tabular-nums text-income">{{ formatMoney(active.summary.income) }}</dd>
         </div>
         <div>
-          <dt class="text-xs text-muted">รายจ่าย</dt>
+          <dt class="text-xs text-muted">{{ expenseLabel }}</dt>
           <dd class="font-semibold tabular-nums text-expense">{{ formatMoney(active.summary.expense) }}</dd>
         </div>
         <div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { BANKS, bankById } from '#shared/utils/banks'
+import { todayISO } from '#shared/utils/cycle'
 import { formatMoney, parseMoney } from '#shared/utils/format'
 import { isCredit, type Account, type Pocket } from '#shared/utils/stats'
 
@@ -48,7 +49,17 @@ function submit() {
   let list: Pocket[] | undefined
   if (usePockets.value && !credit.value) {
     const mainId = (pockets.value.find((p) => p.main) ?? pockets.value[0])?.id
-    list = pockets.value.map((p) => (p.id === mainId ? { id: p.id, name: p.name.trim(), main: true } : { id: p.id, name: p.name.trim() }))
+    list = pockets.value.map((p) => {
+      const item: Pocket = { id: p.id, name: p.name.trim() }
+      if (p.id === mainId) item.main = true
+      // ปลายทางต้องยังอยู่ เปลี่ยนปลายทางแล้วเริ่มนับใหม่จากวันนี้
+      if (p.sweepTo && p.sweepTo !== p.id && pockets.value.some((x) => x.id === p.sweepTo)) {
+        const old = props.initial?.pockets?.find((x) => x.id === p.id)
+        item.sweepTo = p.sweepTo
+        item.sweepSince = old?.sweepTo === p.sweepTo && old.sweepSince ? old.sweepSince : todayISO()
+      }
+      return item
+    })
     if (list.length < 2) return (error.value = 'กระเป๋าย่อยต้องมีอย่างน้อย 2 กระเป๋า')
     if (list.some((p) => !p.name)) return (error.value = 'ตั้งชื่อกระเป๋าให้ครบ')
     if (list.some((p) => p.name.length > 40)) return (error.value = 'ชื่อกระเป๋ายาวเกิน 40 ตัวอักษร')
@@ -120,7 +131,8 @@ function submit() {
       </label>
       <template v-if="usePockets">
         <div class="mt-3 grid gap-2">
-          <div v-for="(p, i) in pockets" :key="p.id" class="flex items-center gap-1.5">
+          <div v-for="(p, i) in pockets" :key="p.id">
+          <div class="flex items-center gap-1.5">
             <div class="flex flex-none flex-col">
               <button type="button" class="px-1.5 text-xs leading-4 text-accent disabled:opacity-25" :disabled="i === 0" :aria-label="`เลื่อน ${p.name} ขึ้น`" @click="movePocket(i, -1)">▲</button>
               <button type="button" class="px-1.5 text-xs leading-4 text-accent disabled:opacity-25" :disabled="i === pockets.length - 1" :aria-label="`เลื่อน ${p.name} ลง`" @click="movePocket(i, 1)">▼</button>
@@ -128,6 +140,18 @@ function submit() {
             <input v-model="p.name" class="input min-w-0 flex-1" maxlength="40" :placeholder="i === 0 ? 'เช่น ใช้จ่ายรายเดือน' : 'เช่น ไว้ซื้อของ'" @input="error = ''">
             <span v-if="p.main" class="flex-none rounded-full bg-card-2 px-2 py-0.5 text-[11px] font-semibold text-muted">หลัก</span>
             <button v-if="pockets.length > 2" type="button" class="flex-none px-1.5 text-sm text-expense" :aria-label="`ลบกระเป๋า ${p.name}`" @click="removePocket(p.id)">ลบ</button>
+          </div>
+          <label class="mt-1 flex items-center gap-2 pl-8 text-[13px]">
+            <span class="flex-none text-muted">ขึ้นรอบใหม่ เงินเหลือย้ายไป</span>
+            <select
+              class="min-w-0 flex-1 rounded-lg bg-card-2 px-2 py-1 outline-none"
+              :value="p.sweepTo ?? ''"
+              @change="p.sweepTo = ($event.target as HTMLSelectElement).value || undefined"
+            >
+              <option value="">ไม่ย้าย</option>
+              <option v-for="o in pockets.filter((x) => x.id !== p.id)" :key="o.id" :value="o.id">{{ o.name || 'กระเป๋าอื่น' }}</option>
+            </select>
+          </label>
           </div>
         </div>
         <button type="button" class="mt-2 text-sm font-semibold text-accent" @click="pockets.push({ id: pocketId(), name: '' })">+ เพิ่มกระเป๋า</button>

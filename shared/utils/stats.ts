@@ -21,6 +21,9 @@ export interface Pocket {
   id: string
   name: string
   main?: boolean
+  /** ขึ้นรอบใหม่ ย้ายเงินที่เหลือไปกระเป๋านี้อัตโนมัติ ตั้งแต่รอบที่เริ่มหลัง sweepSince */
+  sweepTo?: string
+  sweepSince?: string
 }
 
 /** โอนระหว่างบัญชีของตัวเอง ไม่นับเป็นรายรับหรือรายจ่าย */
@@ -42,6 +45,8 @@ export interface Transaction {
   refunds?: Refund[]
   /** CashBack ที่หักออกจาก amount แล้ว: มีเฉพาะรายการที่ผ่าน netCashback ใช้แสดงผล ไม่บันทึก */
   cashback?: number
+  /** รายการที่แอปสร้างให้ (ย้ายเงินเหลืออัตโนมัติ) แก้ไขไม่ได้ ไม่บันทึก */
+  auto?: boolean
   pocket?: string
   /** กระเป๋าปลายทางการโอน หรือแบ่งหลายกระเป๋า '<กระเป๋า>=<สตางค์>,<กระเป๋า>=<สตางค์>' */
   toPocket?: string

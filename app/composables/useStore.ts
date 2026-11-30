@@ -1,11 +1,12 @@
 // ข้อมูลทั้งหมดเก็บในเครื่องแบบเข้ารหัส (useVault) แล้ว sync กับ Google Sheet ผ่าน useSync
 import { cashbackIdOf, cashbackOf, netCashback } from '#shared/utils/cashback'
-import { CALENDAR_MONTH } from '#shared/utils/cycle'
+import { CALENDAR_MONTH, todayISO } from '#shared/utils/cycle'
 import { cardFunding } from '#shared/utils/funding'
 import { DEFAULT_HOLIDAYS } from '#shared/utils/holidays'
 import { installmentOf, planInstallments } from '#shared/utils/installment'
 import { DEFAULT_OWNER, usesSalary } from '#shared/utils/users'
 import { involves, type Account, type Transaction } from '#shared/utils/stats'
+import { withSweeps } from '#shared/utils/sweep'
 import { mergeRemote, mergeSettings, type Settings, type SyncResponse, type Tombstone } from '#shared/utils/sync'
 
 export interface SyncConfig {
@@ -44,15 +45,24 @@ const state = reactive<State>({
   syncConfig: { url: '', secret: '', lastSyncAt: null },
 })
 
-// รายการสำหรับแสดงผลและสรุปยอด (หัก CashBack ที่ตัวรายการแล้ว) ฟอร์มแก้ไขและ sync ใช้ state.transactions
-const netTxs = computed(() => netCashback(state.transactions))
-// โอนไปจ่ายบัตรก้อนไหนจ่ายของรายการไหน
-const funding = computed(() => cardFunding(netTxs.value, state.accounts))
 
 const user = ref<string | null>(null)
 const hasSalary = computed(() => !user.value || usesSalary(user.value))
 // ผู้ใช้ที่ไม่มีเงินเดือนนับรอบตามเดือนปฏิทิน
 const cycleSettings = computed(() => (hasSalary.value ? state.settings : CALENDAR_MONTH))
+
+// เปิดแอปค้างข้ามวัน: กลับมาดูแล้วเช็กวันใหม่
+const today = ref(todayISO())
+if (import.meta.client) {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) today.value = todayISO()
+  })
+}
+
+// รายการสำหรับแสดงผลและสรุปยอด (หัก CashBack ที่ตัวรายการ และรวมรายการย้ายเงินเหลืออัตโนมัติ) ฟอร์มแก้ไขและ sync ใช้ state.transactions
+const netTxs = computed(() => withSweeps(netCashback(state.transactions), state.accounts, cycleSettings.value, today.value))
+// โอนไปจ่ายบัตรก้อนไหนจ่ายของรายการไหน
+const funding = computed(() => cardFunding(netTxs.value, state.accounts))
 
 let onLocalChange = () => {}
 let opening: Promise<void> | null = null

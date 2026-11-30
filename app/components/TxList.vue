@@ -7,6 +7,7 @@ import { groupByDay, isCardFund, isCardPay, isCash, isPocketMove, isSplitPocket,
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
 const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
 const { state } = useStore()
+const NuxtLink = resolveComponent('NuxtLink')
 const groups = computed(() => groupByDay(props.items, props.accountId))
 const account = computed(() => state.accounts.find((a) => a.id === props.accountId))
 const pockets = computed(() => pocketsOf(account.value))
@@ -102,7 +103,8 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
     <div v-for="(g, gi) in groups" :key="g.date" class="rise" :style="{ '--i': gi }">
       <div class="mx-1 mt-4 mb-1.5 text-[13px] text-muted">{{ formatWeekday(g.date) }}</div>
       <div class="card divide-y divide-line px-4 py-1">
-        <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${t.id}`" class="-mx-4 flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
+        <!-- รายการอัตโนมัติแก้ไขไม่ได้ -->
+        <component :is="t.auto ? 'div' : NuxtLink" v-for="t in g.items" :key="t.id" :to="t.auto ? undefined : `/tx/${t.id}`" class="-mx-4 flex items-center gap-3 px-4 py-2.5 transition-colors" :class="{ 'hover:bg-card-2': !t.auto }">
           <span class="grid size-9 flex-none place-items-center rounded-full bg-card-2 text-[22px]">{{ view(t).icon }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ view(t).title }}</div>
@@ -113,7 +115,7 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
             <FundInfo :tx="t" :account-id="accountId" />
           </div>
           <b class="tabular-nums" :class="view(t).color">{{ formatMoney(amountOf(t).value, { sign: amountOf(t).sign }) }}</b>
-        </NuxtLink>
+        </component>
       </div>
     </div>
   </div>

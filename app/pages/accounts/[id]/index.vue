@@ -6,7 +6,7 @@ import { formatCycleShort, formatDay } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountCategoryOf, accountRest, accountSummary, balanceOf, carrySpent, carryTransfers, EXTRA_INCOME, cardPayCover, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, restParts, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, balanceOf, carrySpent, carryTransfers, EXTRA_INCOME, cardPayCover, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, restParts, signedFor, summarize, toPocketParts, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, cycleSettings } = useStore()
 const route = useRoute()
@@ -60,32 +60,47 @@ const carry = computed(() => (rest.value ? rest.value.remain + rest.value.bill :
 // เงินเดือนที่แล้วที่บัญชีอื่นโอนมา
 const lastIn = computed(() => new Map(account.value ? carryTransfers(account.value as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value).map((x) => [x.tx.id, x.amount]) : []))
 const lastInSum = computed(() => [...lastIn.value.values()].reduce((sum, v) => sum + v, 0))
-// เงินเหลือสิ้นรอบก่อนแยกตามกระเป๋าที่เหลือ (ก่อนย้ายอัตโนมัติ)
+// เงินจากเดือนที่แล้วในบัญชีนี้ แยกตามกระเป๋า (ก่อนย้ายอัตโนมัติ) ไม่มีกระเป๋าแยกตามที่มา
+// เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋าใช้ประจำเดือน (กระเป๋าที่ตั้งย้ายเงินเหลือ)
 const carryParts = computed(() => {
   const a = account.value as Account | undefined
   if (!a || !rest.value) return []
-  const parts = restParts(rest.value)
   const spent = carrySpent(a, txs.value, cycle.value, salaryIds.value)
   const ended = txs.value.filter((t) => t.date < cycle.value.start)
-  const byPocket = pocketsOf(a)
-    .map((p) => ({ label: p.name, value: spent.reduce((s, x) => (resolvePocket(a, x.tx.pocket) === p.id ? s - x.amount : s), pocketBalance(a, ended, p.id)) }))
-    .filter((p) => p.value)
-  if (!rest.value.remain || byPocket.reduce((s, p) => s + p.value, 0) !== rest.value.remain) return parts
-  return [...byPocket, ...parts.slice(1)]
+  const billTo = (pocketsOf(a).find((p) => p.sweepTo) ?? pocketsOf(a).find((p) => p.main) ?? pocketsOf(a)[0])?.id
+  const { bill: billLeft } = rest.value
+  const byPocket = pocketsOf(a).map((p) => ({
+    label: p.name,
+    value: spent.reduce((s, x) => (resolvePocket(a, x.tx.pocket) === p.id ? s - x.amount : s), pocketBalance(a, ended, p.id)) + (p.id === billTo ? billLeft : 0),
+  }))
+  return byPocket.reduce((s, p) => s + p.value, 0) === carry.value && byPocket.length ? byPocket : restParts(rest.value)
 })
-// ที่มาทั้งหมดของจากเดือนที่แล้ว รวมที่บัญชีอื่นโอนมา (ก้อนเดียวไม่ต้องแจกแจง)
+// ที่มาทั้งหมดของจากเดือนที่แล้ว รวมที่บัญชีอื่นโอนมา: แยกตามกระเป๋าที่เข้า ไม่มีกระเป๋าแยกตามบัญชีที่โอน (ก้อนเดียวไม่ต้องแจกแจง)
 const carrySources = computed(() => {
-  const from = new Map<string, number>()
-  for (const t of txs.value) {
-    const v = lastIn.value.get(t.id)
-    if (v) from.set(t.accountId, (from.get(t.accountId) ?? 0) + v)
+  const a = account.value as Account | undefined
+  if (!a) return []
+  const list = carryParts.value.map((p) => ({ ...p }))
+  const add = (label: string, value: number) => {
+    const found = list.find((p) => p.label === label)
+    if (found) found.value += value
+    else list.push({ label, value })
   }
-  const sent = [...from].map(([aid, value]) => {
-    const a = state.accounts.find((x) => x.id === aid)
-    return { label: `โอนจาก${a?.name || bankById(a?.bankId ?? 'other').name}`, value }
-  })
-  const list = [...carryParts.value, ...sent]
-  return list.length > 1 ? list : []
+  for (const t of txs.value) {
+    let left = lastIn.value.get(t.id) ?? 0
+    if (!left) continue
+    if (pocketsOf(a).length) {
+      for (const p of toPocketParts(t, a)) {
+        const v = Math.min(left, p.amount)
+        left -= v
+        add(pocketsOf(a).find((x) => x.id === p.pocket)?.name ?? '', v)
+      }
+    } else {
+      const from = state.accounts.find((x) => x.id === t.accountId)
+      add(`โอนจาก${from?.name || bankById(from?.bankId ?? 'other').name}`, left)
+    }
+  }
+  const shown = list.filter((p) => p.value)
+  return shown.length > 1 ? shown : []
 })
 // รายรับมาจากไหน: เงินเดือน / เงินเหลือเดือนที่แล้วที่โอนมา / โอนอื่น / รับไว้จ่ายบัตร / อื่น ๆ (มีอย่างเดียวไม่ต้องแจกแจง)
 const incomeParts = computed(() => {
@@ -95,8 +110,8 @@ const incomeParts = computed(() => {
   const of = (category: string) => s.byCategory.find((c) => c.type === 'income' && c.category === category)?.amount ?? 0
   const last = lastInSum.value
   const parts: { label: string; value: number; from?: { label: string; value: number }[] }[] = [
-    { label: 'จากเดือนที่แล้ว', value: last + carry.value, from: carrySources.value },
     { label: 'เงินเดือน', value: of('salary') },
+    { label: 'จากเดือนที่แล้ว', value: last + carry.value, from: carrySources.value },
     { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
     { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
   ]
@@ -158,7 +173,7 @@ const pocketCarry = computed(() => {
 const lastAmount = (t: Transaction) => Math.min(lastIn.value.get(t.id) ?? 0, t.amount)
 const categoryExtra = (category: string) => {
   if (category !== CARRY || !rest.value || !pocketCarry.value) return []
-  return pocketFilter.value ? [{ label: 'เงินเหลือเดิมในกระเป๋า', value: pocketCarry.value }] : carryParts.value
+  return pocketFilter.value ? [{ label: 'เงินเหลือเดิมในกระเป๋า', value: pocketCarry.value }] : carryParts.value.filter((p) => p.value)
 }
 const categoryGroups = computed(() =>
   ([{ type: 'income', label: 'รับ' }, { type: 'expense', label: 'จ่าย' }] as const)

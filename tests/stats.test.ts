@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseMoney, formatMoney } from '../shared/utils/format'
-import { balanceOf, cardDebt, groupByDay, groupCategoryOf, inCycle, txDate, inOverview, overview, summarize, type Account, type Transaction } from '../shared/utils/stats'
+import { balanceOf, cardDebt, cardPayCover, groupByDay, groupCategoryOf, inCycle, involves, pocketBalance, signedFor, txDate, inOverview, overview, ownAmount, summarize, summarizeGroup, type Account, type Transaction } from '../shared/utils/stats'
 
 const acc: Account = { id: 'a', bankId: 'kbank', name: 'หลัก', last4: '', openingBalance: 100_00, createdAt: 0, updatedAt: 0 }
 const tx = (p: Partial<Transaction>): Transaction => ({
@@ -202,5 +202,192 @@ describe('credit card payment', () => {
 
   it('tracks outstanding debt up to today', () => {
     expect(cardDebt(card, txs, '2026-11-01')).toBe(850_00)
+  })
+})
+
+describe('หารค่าใช้จ่าย', () => {
+  const card: Account = { id: 'c', bankId: 'credit', name: 'Visa', last4: '', openingBalance: 0, createdAt: 0, updatedAt: 0 }
+  const txs = [
+    tx({ accountId: 'c', amount: 1259_00, shared: 860_00, category: 'mall-shop' }),
+    tx({ accountId: 'c', amount: 710_00, shared: 700_00 }),
+  ]
+
+  it('counts only own share in expense', () => {
+    const s = summarize(txs, 0, 'c')
+    expect(s.expense).toBe(399_00 + 10_00)
+    expect(s.byCategory.find((c) => c.category === 'food')?.amount).toBe(10_00)
+  })
+
+  it('keeps full amount on card debt', () => {
+    expect(cardDebt(card, txs, '2026-12-31')).toBe(1969_00)
+  })
+
+  it('never goes below zero and ignores income', () => {
+    expect(ownAmount(tx({ amount: 100_00, shared: 150_00 }))).toBe(0)
+    expect(ownAmount(tx({ type: 'income', amount: 100_00, shared: 50_00 }))).toBe(100_00)
+  })
+})
+
+describe('เงินคืนเข้าหลายบัญชี', () => {
+  const acc = (id: string, bankId = 'kbank'): Account => ({ id, bankId, name: '', last4: '', openingBalance: 0, createdAt: 0, updatedAt: 0 })
+  const makro = tx({ accountId: 'c', amount: 1259_00, shared: 860_00, refunds: [{ accountId: 'k', amount: 800_00 }, { accountId: 'cash', amount: 60_00 }] })
+  const meal = tx({ accountId: 'c', amount: 710_00, shared: 700_00, refunds: [{ accountId: 'k', amount: 700_00 }] })
+  const all = [makro, meal]
+
+  it('adds each part to its own account', () => {
+    expect(balanceOf(acc('k'), all)).toBe(1500_00)
+    expect(balanceOf(acc('cash', 'cash'), all)).toBe(60_00)
+    const s = summarize(all, 0, 'k')
+    expect(s.income).toBe(0)
+    expect(s.refunded).toBe(1500_00)
+    expect(s.byCategory).toEqual([])
+  })
+
+  it('card side counts own share only', () => {
+    const s = summarize(all, 0, 'c')
+    expect(s.expense).toBe(399_00 + 10_00)
+    expect(s.income).toBe(0)
+  })
+
+  it('group counts refunds separately, not as income', () => {
+    expect(groupCategoryOf(makro, new Set(['k']))).toBeNull()
+    expect(summarizeGroup(all, 0, new Set(['k'])).income).toBe(0)
+    expect(summarizeGroup(all, 0, new Set(['k'])).refunded).toBe(1500_00)
+    expect(summarizeGroup(all, 0, new Set(['k', 'cash'])).refunded).toBe(1560_00)
+  })
+
+  it('lists the expense under each refund account', () => {
+    expect(involves(makro, 'cash')).toBe(true)
+    expect(involves(makro, 'other')).toBe(false)
+  })
+})
+
+describe('กระเป๋าย่อย', () => {
+  const kbank: Account = {
+    id: 'k', bankId: 'kbank', name: '', last4: '', openingBalance: 2962_00, createdAt: 0, updatedAt: 0,
+    pockets: [{ id: 'shop', name: 'ไว้ซื้อของ' }, { id: 'month', name: 'ใช้จ่ายรายเดือน' }],
+  }
+  const scb: Account = { id: 's', bankId: 'scb', name: '', last4: '', openingBalance: 2003_00, createdAt: 0, updatedAt: 0 }
+  const txs = [
+    tx({ type: 'transfer', accountId: 's', toAccountId: 'k', toPocket: 'month', amount: 2003_00, category: 'transfer' }),
+    tx({ accountId: 'k', amount: 100_00 }),
+    tx({ accountId: 'k', pocket: 'month', amount: 50_00 }),
+    tx({ type: 'transfer', accountId: 'k', pocket: 'month', toAccountId: 'k', toPocket: 'shop', amount: 500_00, category: 'transfer' }),
+    tx({ accountId: 'c', amount: 300_00, shared: 200_00, refunds: [{ accountId: 'k', pocket: 'month', amount: 200_00 }] }),
+  ]
+
+  it('opening balance and unassigned items go to the first pocket', () => {
+    expect(pocketBalance(kbank, txs, 'shop')).toBe(2962_00 - 100_00 + 500_00)
+    expect(pocketBalance(kbank, txs, 'month')).toBe(2003_00 - 50_00 - 500_00 + 200_00)
+  })
+
+  it('pockets add up to the account balance', () => {
+    expect(pocketBalance(kbank, txs, 'shop') + pocketBalance(kbank, txs, 'month')).toBe(balanceOf(kbank, txs))
+    expect(balanceOf(scb, txs)).toBe(0)
+  })
+
+  it('moving between pockets is not income, expense or a transfer', () => {
+    const move = txs[3]!
+    expect(signedFor(move, 'k')).toBe(0)
+    const s = summarize([move], 0, 'k')
+    expect([s.income, s.expense, s.moved]).toEqual([0, 0, 0])
+    expect(groupCategoryOf(move, new Set(['k']))).toBeNull()
+  })
+
+  it('a deleted pocket falls back to the first pocket', () => {
+    const t = tx({ accountId: 'k', pocket: 'gone', amount: 10_00 })
+    expect(pocketBalance(kbank, [t], 'shop')).toBe(2962_00 - 10_00)
+  })
+})
+
+describe('เรียงกระเป๋าใหม่', () => {
+  const base = { id: 'k', bankId: 'kbank', name: '', last4: '', openingBalance: 1000_00, createdAt: 0, updatedAt: 0 }
+  const txs = [tx({ accountId: 'k', amount: 100_00 }), tx({ accountId: 'k', pocket: 'month', amount: 50_00 })]
+
+  it('main pocket keeps opening balance and untagged items after reorder', () => {
+    const k: Account = { ...base, pockets: [{ id: 'month', name: 'ใช้จ่ายรายเดือน' }, { id: 'shop', name: 'ไว้ซื้อของ', main: true }] }
+    expect(pocketBalance(k, txs, 'shop')).toBe(900_00)
+    expect(pocketBalance(k, txs, 'month')).toBe(-50_00)
+  })
+})
+
+describe('ชำระบัตรนับเฉพาะส่วนที่จ่ายเอง', () => {
+  const k: Account = { id: 'k', bankId: 'kbank', name: '', last4: '', openingBalance: 5000_00, createdAt: 0, updatedAt: 0 }
+  const swipes = [
+    tx({ id: 'm', accountId: 'visa', amount: 1259_00, shared: 860_00, date: '2026-11-29', refunds: [{ accountId: 'k', amount: 800_00 }] }),
+    tx({ id: 'x', accountId: 'visa', amount: 100_00, date: '2026-12-02' }),
+  ]
+  const pay = tx({ id: 'p', type: 'transfer', accountId: 'k', toAccountId: 'visa', amount: 1359_00, category: 'card-pay@2026-12-25', date: '2027-01-10', createdAt: 5 })
+  const all = [...swipes, pay]
+
+  it('covers the shared part of the same bill only', () => {
+    expect(cardPayCover(all).get('p')).toBe(860_00)
+    const early = tx({ id: 'q', type: 'transfer', accountId: 'k', toAccountId: 'visa', amount: 500_00, category: 'card-pay@2026-11-25', date: '2026-12-10' })
+    expect(cardPayCover([...swipes, early]).get('q')).toBeUndefined()
+  })
+
+  it('payment expense is the own share, balance still drops by the full amount', () => {
+    const s = summarize(all, 0, 'k', new Set(), cardPayCover(all))
+    expect(s.expense).toBe(499_00)
+    expect(s.refunded).toBe(800_00)
+    expect(s.income).toBe(0)
+    expect(s.net + s.moved).toBe(-1359_00 + 800_00)
+    expect(balanceOf(k, all) - k.openingBalance).toBe(-1359_00 + 800_00)
+  })
+
+  it('group total uses the same cover', () => {
+    const g = summarizeGroup(all, 0, new Set(['k']), new Set(), cardPayCover(all))
+    expect([g.income, g.expense, g.refunded]).toEqual([0, 499_00, 800_00])
+  })
+
+  it('splits cover across several payments of the same bill', () => {
+    const p1 = tx({ id: 'p1', type: 'transfer', accountId: 'k', toAccountId: 'visa', amount: 500_00, category: 'card-pay@2026-12-25', date: '2027-01-02', createdAt: 1 })
+    const p2 = tx({ id: 'p2', type: 'transfer', accountId: 'k', toAccountId: 'visa', amount: 859_00, category: 'card-pay@2026-12-25', date: '2027-01-09', createdAt: 2 })
+    const c = cardPayCover([...swipes, p1, p2])
+    expect([c.get('p1'), c.get('p2')]).toEqual([500_00, 360_00])
+  })
+})
+
+describe('หารค่าใช้จ่ายจากบัญชีธนาคาร', () => {
+  const k: Account = { id: 'k', bankId: 'kbank', name: '', last4: '', openingBalance: 2000_00, createdAt: 0, updatedAt: 0 }
+  const meal = tx({ accountId: 'k', amount: 900_00, shared: 600_00, refunds: [{ accountId: 'k', amount: 400_00 }, { accountId: 's', amount: 200_00 }] })
+
+  it('expense is own share, refund back into the same account is not income', () => {
+    const s = summarize([meal], 0, 'k')
+    expect([s.income, s.expense, s.refunded]).toEqual([0, 300_00, 400_00])
+    expect(s.byCategory).toEqual([{ type: 'expense', category: 'food', amount: 300_00 }])
+  })
+
+  it('balance drops by the full amount and gets the refund back', () => {
+    expect(balanceOf(k, [meal])).toBe(2000_00 - 900_00 + 400_00)
+    const s = summarize([meal], 0, 'k')
+    expect(s.net + s.moved).toBe(-900_00 + 400_00)
+  })
+
+  it('group totals', () => {
+    const g = summarizeGroup([meal], 0, new Set(['k', 's']))
+    expect([g.income, g.expense, g.refunded]).toEqual([0, 300_00, 600_00])
+  })
+})
+
+describe('ได้เงินคืนเกินยอดที่ช่วยออก', () => {
+  const cash: Account = { id: 'cash', bankId: 'cash', name: '', last4: '', openingBalance: 60_00, createdAt: 0, updatedAt: 0 }
+  const tart = tx({ accountId: 'k', amount: 38_00, shared: 38_00, refunds: [{ accountId: 'cash', amount: 50_00 }] })
+
+  it('excess over the helped amount is income, the rest is a refund', () => {
+    const s = summarize([tart], 0, 'cash')
+    expect([s.refunded, s.income]).toEqual([38_00, 12_00])
+    expect(s.byCategory).toEqual([{ type: 'income', category: 'other-inc', amount: 12_00 }])
+    expect(balanceOf(cash, [tart])).toBe(110_00)
+    expect(s.net + s.moved).toBe(50_00)
+  })
+
+  it('paying account still has zero own expense', () => {
+    expect(summarize([tart], 0, 'k').expense).toBe(0)
+  })
+
+  it('group totals', () => {
+    const g = summarizeGroup([tart], 0, new Set(['cash', 'k']))
+    expect([g.income, g.expense, g.refunded]).toEqual([12_00, 0, 38_00])
   })
 })

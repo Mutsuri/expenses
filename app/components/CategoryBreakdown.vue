@@ -2,13 +2,15 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById, type TxType } from '#shared/utils/categories'
 import { formatDay, formatMoney } from '#shared/utils/format'
-import type { CycleSummary, Transaction } from '#shared/utils/stats'
+import { groupAmountOf, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const props = defineProps<{
   summary: CycleSummary
   type: TxType
   /** ใส่มาเมื่อต้องการให้แตะหมวดเพื่อขยายดูรายการในหมวดนั้น */
   itemsFor?: (type: TxType, category: string) => Transaction[]
+  ids?: ReadonlySet<string>
+  cover?: Cover
 }>()
 const { state } = useStore()
 
@@ -53,14 +55,15 @@ const items = (category: string) =>
             <span class="tabular-nums"><span class="mr-1.5 text-[13px] text-muted">{{ r.pct.toFixed(0) }}%</span> {{ formatMoney(r.amount) }}</span>
           </div>
           <div class="mt-1 h-1.5 overflow-hidden rounded-[3px] bg-card-2">
-            <div class="h-full rounded-[3px]" :class="type === 'income' ? 'bg-income' : 'bg-expense'" :style="{ width: `${r.pct}%` }" />
+            <div class="bar-grow h-full rounded-[3px]" :class="type === 'income' ? 'bg-income' : 'bg-expense'" :style="{ width: `${r.pct}%` }" />
           </div>
         </div>
         <span v-if="itemsFor" class="w-4 text-center text-muted transition-transform" :class="{ 'rotate-90': open.has(r.category) }" aria-hidden="true">›</span>
       </component>
 
       <!-- รายการในหมวดนี้ (ดูอย่างเดียว แก้ไขที่หน้าบัญชี) -->
-      <div v-if="itemsFor && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
+      <Transition name="expand">
+        <div v-if="itemsFor && open.has(r.category)" class="mb-2 ml-11 divide-y divide-line rounded-xl bg-card-2 px-3">
         <div v-for="t in items(r.category)" :key="t.id" class="flex items-center gap-3 py-2 text-sm">
           <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
           <div class="min-w-0 flex-1">
@@ -69,9 +72,10 @@ const items = (category: string) =>
               {{ accountName(t.accountId) }}<template v-if="t.toAccountId"> → {{ accountName(t.toAccountId) }}</template>
             </div>
           </div>
-          <span class="flex-none tabular-nums">{{ formatMoney(t.amount) }}</span>
+          <span class="flex-none tabular-nums">{{ formatMoney(groupAmountOf(t, type, ids ?? new Set(), cover)) }}</span>
         </div>
       </div>
+      </Transition>
     </div>
   </div>
   <div v-else class="card text-center text-sm text-muted">ยังไม่มี{{ type === 'expense' ? 'รายจ่าย' : 'รายรับ' }}ในรอบนี้</div>

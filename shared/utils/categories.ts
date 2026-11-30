@@ -28,6 +28,7 @@ export const CATEGORIES: Record<TxType, Category[]> = {
     { id: 'bonus', name: 'โบนัส', icon: '🎉' },
     { id: 'side', name: 'รายได้เสริม', icon: '🪙' },
     { id: 'interest', name: 'ดอกเบี้ย', icon: '🏦' },
+    { id: 'reimburse', name: 'เงินคืน / ช่วยออก', icon: '🤝' },
     { id: 'other-inc', name: 'อื่น ๆ', icon: '📥' },
   ],
 }
@@ -35,6 +36,7 @@ export const CATEGORIES: Record<TxType, Category[]> = {
 /** หมวดของเงินที่โอนระหว่างบัญชี (ไม่มีให้เลือกในฟอร์ม) */
 /** เงินคืนจากบัตรเครดิต (รายรับอย่างเดียวของบัตรเครดิต) */
 export const CASHBACK = 'cashback'
+export const REIMBURSE = 'reimburse'
 export const TRANSFER_IN = 'transfer-in'
 export const TRANSFER_OUT = 'transfer-out'
 /**

@@ -2,12 +2,34 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney, formatWeekday } from '#shared/utils/format'
-import { groupByDay, isCardFund, isCardPay, signedFor, type Transaction } from '#shared/utils/stats'
+import { groupByDay, isCardFund, isCardPay, isPocketMove, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
-const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean }>()
+const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
 const { state } = useStore()
 const groups = computed(() => groupByDay(props.items, props.accountId))
+const account = computed(() => state.accounts.find((a) => a.id === props.accountId))
+const pockets = computed(() => pocketsOf(account.value))
+const pocketName = (id?: string) => {
+  const a = account.value
+  if (!a || !pockets.value.length) return ''
+  const p = resolvePocket(a, id)
+  return pockets.value.find((x) => x.id === p)?.name ?? ''
+}
+
+function pocketTag(t: Transaction): string {
+  if (!pockets.value.length || props.pocket || isPocketMove(t)) return ''
+  if (t.accountId === props.accountId) return pocketName(t.pocket)
+  if (t.type === 'transfer') return pocketName(t.toPocket)
+  const names = [...new Set((t.refunds ?? []).filter((r) => r.accountId === props.accountId).map((r) => pocketName(r.pocket)))]
+  return names.join(', ')
+}
+
+function amountOf(t: Transaction): { value: number; sign: boolean } {
+  if (props.pocket && account.value) return { value: pocketAmount(t, account.value, props.pocket), sign: true }
+  if (isPocketMove(t)) return { value: t.amount, sign: false }
+  return { value: signedFor(t, props.accountId), sign: true }
+}
 
 const accountName = (id?: string) => {
   const a = state.accounts.find((x) => x.id === id)
@@ -16,6 +38,12 @@ const accountName = (id?: string) => {
 
 // sub = ข้อความบรรทัดล่าง, peer = ชื่อบัญชีอีกฝั่งของการโอน (ต่อท้าย sub)
 function view(t: Transaction): { icon: string; title: string; sub: string; peer?: string; color: string } {
+  if (isPocketMove(t)) {
+    const from = pocketName(t.pocket)
+    const to = pocketName(t.toPocket)
+    const dir = props.pocket ? (amountOf(t).value < 0 ? 'text-expense' : 'text-income') : ''
+    return { icon: '👛', title: t.note || `ย้ายเงิน ${from} → ${to}`, sub: `ย้ายระหว่างกระเป๋า · ${from} → ${to}`, color: dir }
+  }
   if (t.type === 'transfer') {
     const out = t.accountId === props.accountId
     const peer = accountName(out ? t.toAccountId : t.accountId)
@@ -47,13 +75,23 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
     }
   }
   const c = categoryById(t.type, t.category)
+  if (t.accountId !== props.accountId && refundFor(t, props.accountId) > 0) {
+    const extra = refundExtraFor(t, props.accountId)
+    const sub = extra ? `เงินคืน ${formatMoney(refundFor(t, props.accountId) - extra)} + รายรับ ${formatMoney(extra)} · จาก` : 'เงินคืน / ช่วยออก · จาก'
+    return { icon: '🤝', title: t.note ? `เงินคืน · ${t.note}` : 'เงินคืน', sub, peer: accountName(t.accountId), color: 'text-income' }
+  }
+  if (t.type === 'expense' && t.shared) {
+    const sub = `${c.name} · ช่วยออก ${formatMoney(t.shared)} จ่ายเอง ${formatMoney(t.amount - t.shared)}`
+    const to = (t.refunds ?? []).map((r) => accountName(r.accountId)).join(', ')
+    return { icon: c.icon, title: t.note || c.name, sub: to ? `${sub} · คืนเข้า` : sub, peer: to || undefined, color: 'text-expense' }
+  }
   return { icon: c.icon, title: t.note || c.name, sub: c.name, color: t.type === 'income' ? 'text-income' : 'text-expense' }
 }
 </script>
 
 <template>
   <div v-if="groups.length">
-    <div v-for="g in groups" :key="g.date">
+    <div v-for="(g, gi) in groups" :key="g.date" class="rise" :style="{ '--i': gi }">
       <div class="mx-1 mt-4 mb-1.5 text-[13px] text-muted">{{ formatWeekday(g.date) }}</div>
       <div class="card divide-y divide-line px-4 py-1">
         <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${t.id}`" class="-mx-4 flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
@@ -61,11 +99,12 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ view(t).title }}</div>
             <div class="flex items-center gap-1 text-[13px] text-muted">
+              <span v-if="pocketTag(t)" class="flex-none rounded-full bg-card-2 px-1.5 text-xs font-semibold text-accent">👛 {{ pocketTag(t) }}</span>
               <span>{{ view(t).sub }}</span>
               <span v-if="view(t).peer" class="truncate">{{ view(t).peer }}</span>
             </div>
           </div>
-          <b class="tabular-nums" :class="view(t).color">{{ formatMoney(signedFor(t, accountId), { sign: true }) }}</b>
+          <b class="tabular-nums" :class="view(t).color">{{ formatMoney(amountOf(t).value, { sign: amountOf(t).sign }) }}</b>
         </NuxtLink>
       </div>
     </div>

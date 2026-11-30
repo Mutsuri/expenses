@@ -183,9 +183,16 @@ export function useStore() {
       onLocalChange()
     },
     removeAccount(id: string) {
-      const txIds = state.transactions.filter((t) => involves(t, id)).map((t) => t.id)
+      const owned = (t: Transaction) => t.accountId === id || t.toAccountId === id
+      const txIds = state.transactions.filter(owned).map((t) => t.id)
       state.accounts = state.accounts.filter((a) => a.id !== id)
-      state.transactions = state.transactions.filter((t) => !involves(t, id))
+      state.transactions = state.transactions.filter((t) => !owned(t))
+      const now = Date.now()
+      for (const t of state.transactions) {
+        if (!t.refunds?.some((r) => r.accountId === id)) continue
+        const refunds = t.refunds.filter((r) => r.accountId !== id)
+        Object.assign(t, { refunds: refunds.length ? refunds : undefined, updatedAt: now })
+      }
       bury('account', [id])
       bury('transaction', txIds)
       onLocalChange()

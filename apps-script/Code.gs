@@ -67,6 +67,10 @@ function mergeSheet(ss, name, incoming, user) {
     const mine = byId.get(r.id)
     // แก้แถวของคนอื่นไม่ได้
     if (mine && mine.owner !== user) continue
+    if (mine && mine.updatedAt === r.updatedAt && !r.deleted) {
+      for (const c of cols) if (isBlank(mine[c]) && !isBlank(r[c])) mine[c] = r[c]
+      continue
+    }
     if (mine && mine.updatedAt >= r.updatedAt) continue
     byId.set(
       r.id,
@@ -151,6 +155,10 @@ function fromCell(col, v, tz) {
   if (JSONS.includes(col)) return parseJson(v)
   if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd')
   return String(v)
+}
+
+function isBlank(v) {
+  return v === undefined || v === null || v === '' || v === 0 || (Array.isArray(v) && v.length === 0)
 }
 
 function parseJson(v) {

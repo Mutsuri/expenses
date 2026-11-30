@@ -2,9 +2,9 @@
 import { bankById } from '#shared/utils/banks'
 import { accountCycles, type CycleRow } from '#shared/utils/history'
 import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
-import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
+import { formatCycleShort, formatDay } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
-import { balanceOf, inCycle, involves, isCredit, signedFor, summarize, type Transaction } from '#shared/utils/stats'
+import { balanceOf, inCycle, involves, isCredit, pocketAmount, pocketBalance, pocketsOf, signedFor, summarize, touchesPocket, type Transaction } from '#shared/utils/stats'
 
 const { state, cycleSettings } = useStore()
 const route = useRoute()
@@ -49,8 +49,28 @@ const row = computed<CycleRow>(
 // ตัวกรองรายการ: รับ/จ่าย มองจากบัญชีนี้ (โอนเข้า = รับ, โอนออก = จ่าย)
 const filterDir = ref<'all' | 'income' | 'expense'>('all')
 const dirOf = (t: Transaction) => (signedFor(t, id) >= 0 ? 'income' : 'expense')
-const shownTxs = computed(() => cycleTxs.value.filter((t) => filterDir.value === 'all' || dirOf(t) === filterDir.value))
-const filtering = computed(() => filterDir.value !== 'all')
+const pockets = computed(() => pocketsOf(account.value))
+const pocketFilter = ref('')
+const pocketRows = computed(() =>
+  account.value
+    ? pockets.value.map((p) => {
+        let income = 0
+        let expense = 0
+        for (const t of cycleTxs.value) {
+          const v = pocketAmount(t, account.value!, p.id)
+          if (v > 0) income += v
+          else expense -= v
+        }
+        return { ...p, balance: pocketBalance(account.value!, txs.value, p.id), income, expense }
+      })
+    : [],
+)
+const needPocket = computed(() => pockets.value.length > 0 && !pocketFilter.value)
+const inPocket = (t: Transaction) => !pocketFilter.value || !account.value || touchesPocket(t, account.value, pocketFilter.value)
+const shownTxs = computed(() =>
+  cycleTxs.value.filter((t) => inPocket(t) && (filterDir.value === 'all' || dirOf(t) === filterDir.value)),
+)
+const filtering = computed(() => filterDir.value !== 'all' || !!pocketFilter.value)
 
 // PC: กด N เพื่อจดรายการ
 const router = useRouter()
@@ -82,14 +102,14 @@ function pickCycle(key: string) {
           <div class="min-w-0 flex-1">
             <div class="text-[13px] leading-4 text-muted">{{ bank.name }}<template v-if="account.last4"> · •••{{ account.last4 }}</template></div>
             <template v-if="bill && periodSummary">
-              <div class="text-[28px] leading-[1.2] font-bold tabular-nums" :class="{ 'text-expense': bill.current }">฿{{ formatMoney(bill.current) }}</div>
+              <div class="text-[28px] leading-[1.2] font-bold tabular-nums" :class="{ 'text-expense': bill.current }">฿<CountUp :value="bill.current" /></div>
               <div class="mt-0.5 text-xs text-muted">ยอดรอบ {{ formatDay(bill.periodStart) }} – {{ formatDay(bill.periodEnd) }} · ชำระภายใน {{ formatDay(bill.nextDueDate) }}</div>
               <div v-if="periodSummary.expense || periodSummary.income" class="mt-0.5 text-xs text-muted">
-                ใช้ไป {{ formatMoney(periodSummary.expense) }}<template v-if="periodSummary.income"> · <span class="text-income">💸 CashBack +{{ formatMoney(periodSummary.income) }}</span></template>
+                ใช้ไป <CountUp :value="periodSummary.expense" /><template v-if="periodSummary.income"> · <span class="text-income">💸 CashBack +<CountUp :value="periodSummary.income" /></span></template>
               </div>
             </template>
             <div v-else class="flex items-center gap-1">
-              <span class="text-[28px] leading-[1.2] font-bold tabular-nums">฿{{ account.salary && salaryHidden ? MASK : formatMoney(balance) }}</span>
+              <span class="text-[28px] leading-[1.2] font-bold tabular-nums">฿<template v-if="account.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="balance" /></span>
               <EyeToggle v-if="account.salary" />
             </div>
             <div v-if="account.salary" class="mt-0.5 text-xs font-semibold text-accent">💼 บัญชีรับเงินเดือน</div>
@@ -104,11 +124,35 @@ function pickCycle(key: string) {
           </div>
           <div v-if="bill.due" class="text-right">
             <div class="text-[11px] text-muted">ต้องชำระ</div>
-            <div class="text-[17px] font-bold tabular-nums text-expense">{{ formatMoney(bill.due) }}</div>
+            <div class="text-[17px] font-bold tabular-nums text-expense"><CountUp :value="bill.due" /></div>
           </div>
           <div v-else class="font-semibold text-income">✓ ชำระครบแล้ว</div>
         </section>
         <NuxtLink v-if="credit" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
+
+        <template v-if="pocketRows.length">
+          <div class="section-title"><span>👛 กระเป๋าย่อย</span><span>แตะเพื่อดูเฉพาะกระเป๋า</span></div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <button
+              v-for="(p, i) in pocketRows"
+              :key="p.id"
+              type="button"
+              class="card rise border-2 text-left"
+              :style="{ '--i': i + 1 }"
+              :class="pocketFilter === p.id ? 'border-accent' : 'border-transparent hover:bg-card-2'"
+              :aria-pressed="pocketFilter === p.id"
+              @click="pocketFilter = pocketFilter === p.id ? '' : p.id"
+            >
+              <div class="truncate text-[13px] font-semibold text-muted">{{ p.name }}</div>
+              <div class="text-xl font-bold tabular-nums">฿<CountUp :value="p.balance" /></div>
+              <div class="flex flex-wrap gap-x-2 text-xs tabular-nums">
+                <span class="text-income">เข้า <CountUp :value="p.income" /></span>
+                <span class="text-expense">ออก <CountUp :value="p.expense" /></span>
+              </div>
+            </button>
+          </div>
+          <NuxtLink :to="`/tx/new?type=transfer&account=${id}&to=${id}`" class="btn btn-block mt-2.5">👛 ย้ายเงินระหว่างกระเป๋า</NuxtLink>
+        </template>
 
         <div class="mt-4 mb-3 grid grid-cols-2 rounded-[14px] bg-card-2 p-1">
           <button
@@ -151,9 +195,16 @@ function pickCycle(key: string) {
       </div>
 
       <div>
-        <template v-if="tab === 'list'">
+        <template v-if="tab === 'list' && needPocket">
+          <div class="section-title lg:mt-0 lg:mb-2 lg:min-h-12 lg:items-center"><span>รายการ</span></div>
+          <div class="card px-4 py-7 text-center text-muted">
+            <div class="float text-[32px]">👛</div>
+            เลือกกระเป๋าด้านบนเพื่อดูรายการ
+          </div>
+        </template>
+        <template v-else-if="tab === 'list'">
           <div class="section-title lg:mt-0 lg:mb-2 lg:min-h-12 lg:items-center">
-            <span>รายการ ({{ filtering ? `${shownTxs.length}/${cycleTxs.length}` : cycleTxs.length }})</span>
+            <span>รายการ<template v-if="pocketFilter"> · 👛 {{ pockets.find((p) => p.id === pocketFilter)?.name }}</template> ({{ filtering ? `${shownTxs.length}/${cycleTxs.length}` : cycleTxs.length }})</span>
             <span class="inline-flex rounded-[10px] bg-card-2 p-0.5">
               <button
                 v-for="t in [{ key: 'all', label: 'ทั้งหมด' }, { key: 'income', label: 'รับ' }, { key: 'expense', label: 'จ่าย' }] as const"
@@ -167,7 +218,7 @@ function pickCycle(key: string) {
               </button>
             </span>
           </div>
-          <TxList :items="shownTxs" :account-id="id" :filtered="filtering" />
+          <TxList :items="shownTxs" :account-id="id" :filtered="filtering" :pocket="pocketFilter || undefined" />
         </template>
 
         <template v-else>
@@ -181,9 +232,9 @@ function pickCycle(key: string) {
             </div>
             <button v-for="r in history" :key="r.cycle.key" class="text-sm transition-colors hover:text-accent" @click="pickCycle(r.cycle.key)">
               <span>{{ formatCycleShort(r.cycle.key) }}</span>
-              <span class="tabular-nums text-income">{{ formatMoney(r.summary.income, { short: true }) }}</span>
-              <span class="tabular-nums text-expense">{{ formatMoney(r.summary.expense, { short: true }) }}</span>
-              <span class="tabular-nums">{{ formatMoney(r.summary.closing, { short: true }) }}</span>
+              <span class="tabular-nums text-income"><CountUp :value="r.summary.income" short /></span>
+              <span class="tabular-nums text-expense"><CountUp :value="r.summary.expense" short /></span>
+              <span class="tabular-nums"><CountUp :value="r.summary.closing" short /></span>
             </button>
           </div>
         </template>

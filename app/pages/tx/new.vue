@@ -17,7 +17,7 @@ function save(v: Parameters<typeof store.addTransaction>[0], months?: number) {
 
 <template>
   <main class="page">
-    <TopBar :title="type === 'transfer' ? (toAccountId ? 'ชำระบัตรเครดิต' : 'โอนเงิน') : 'จดรายการ'" back />
+    <TopBar :title="type === 'transfer' ? (toAccountId && toAccountId === accountId ? 'ย้ายเงินระหว่างกระเป๋า' : toAccountId ? 'ชำระบัตรเครดิต' : 'โอนเงิน') : 'จดรายการ'" back />
     <TxForm :account-id="accountId" :type="type" :to-account-id="toAccountId" @save="save" />
   </main>
 </template>

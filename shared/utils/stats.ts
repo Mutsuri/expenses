@@ -532,6 +532,46 @@ export const restParts = (r: AccountRest): { label: string; value: number }[] =>
     { label: r.bill > 0 ? 'เหลือจากโอนมาจ่ายบิล' : 'จ่ายบิลรอบก่อน', value: r.bill },
   ].filter((x) => x.value)
 
+/**
+ * เงินจากเดือนที่แล้วที่อยู่ในบัญชี แยกตามกระเป๋า (ก่อนย้ายอัตโนมัติ) ไม่มีกระเป๋าแยกตามที่มา
+ * เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋าใช้ประจำเดือน (กระเป๋าที่ตั้งย้ายเงินเหลือ)
+ */
+export function carryParts(account: Account, txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>, rest: AccountRest): { label: string; value: number }[] {
+  const pockets = pocketsOf(account)
+  const mine = txs.filter((t) => involves(t, account.id))
+  const spent = carrySpent(account, mine, c, salaryIds)
+  const ended = mine.filter((t) => t.date < c.start)
+  const billTo = (pockets.find((p) => p.sweepTo) ?? pockets.find((p) => p.main) ?? pockets[0])?.id
+  const byPocket = pockets.map((p) => ({
+    label: p.name,
+    value: spent.reduce((s, x) => (resolvePocket(account, x.tx.pocket) === p.id ? s - x.amount : s), pocketBalance(account, ended, p.id)) + (p.id === billTo ? rest.bill : 0),
+  }))
+  const matches = byPocket.reduce((s, p) => s + p.value, 0) === rest.remain + rest.bill
+  return (byPocket.length && matches ? byPocket : restParts(rest)).filter((p) => p.value)
+}
+
+/** ที่มาทั้งหมดของจากเดือนที่แล้ว รวมที่บัญชีอื่นโอนมา (lastIn): แยกตามกระเป๋าที่เข้า ไม่มีกระเป๋าแยกตามบัญชีที่โอน */
+export function carrySources(
+  account: Account, parts: { label: string; value: number }[], lastIn: { tx: Transaction; amount: number }[], nameOf: (accountId: string) => string,
+): { label: string; value: number }[] {
+  const pockets = pocketsOf(account)
+  const sum = new Map(parts.map((p) => [p.label, p.value]))
+  const add = (label: string, value: number) => sum.set(label, (sum.get(label) ?? 0) + value)
+  for (const { tx, amount } of lastIn) {
+    if (!pockets.length) {
+      add(`โอนจาก${nameOf(tx.accountId)}`, amount)
+      continue
+    }
+    let left = amount
+    for (const p of toPocketParts(tx, account)) {
+      const v = Math.min(left, p.amount)
+      left -= v
+      add(pockets.find((x) => x.id === p.pocket)?.name ?? '', v)
+    }
+  }
+  return [...sum].map(([label, value]) => ({ label, value })).filter((p) => p.value)
+}
+
 /** หมวดของรายการเมื่อมองจากบัญชีเดียว (null = ไม่นับ) ตรงกับที่ summarize ใช้ ไว้ขยายดูรายการในหมวด */
 export function accountCategoryOf(t: Transaction, accountId: string, salaryIds: ReadonlySet<string> = new Set()): { type: TxType; category: string } | null {
   const out = t.accountId === accountId
@@ -640,9 +680,9 @@ export function overview(
   txs: Transaction[],
   c: Cycle,
   salaryIds: ReadonlySet<string> = new Set(),
+  cover: Cover = cardPayCover(txs),
 ): { rows: AccountOverview[]; total: CycleSummary } {
   const cycleTxs = inCycle(txs, c)
-  const cover = cardPayCover(txs)
   const rows = accounts.map((account) => {
     const mine = txs.filter((t) => involves(t, account.id))
     return { account, summary: { ...accountSummary(account, mine, c, salaryIds, cover), closing: balanceOf(account, mine, c.end) } }

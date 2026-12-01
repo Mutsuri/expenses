@@ -101,9 +101,9 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
   <div v-if="groups.length">
     <div v-for="(g, gi) in groups" :key="g.date" class="rise" :style="{ '--i': gi }">
       <div class="mx-1 mt-4 mb-1.5 text-[13px] text-muted">{{ formatWeekday(g.date) }}</div>
-      <div class="card divide-y divide-line px-4 py-1">
-        <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${t.id}`" class="-mx-4 flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
-          <span class="grid size-9 flex-none place-items-center rounded-full bg-card-2 text-[22px]">{{ view(t).icon }}</span>
+      <div class="card divide-y divide-line overflow-hidden p-0">
+        <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${t.id}`" class="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
+          <span class="grid size-9 flex-none place-items-center rounded-full bg-card-2 text-[22px] transition-colors group-hover:bg-card">{{ view(t).icon }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ view(t).title }}</div>
             <div class="text-[13px] leading-5 text-muted">{{ [view(t).sub, view(t).peer].filter(Boolean).join(' ') }}</div>

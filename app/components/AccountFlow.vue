@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // รับ | จ่าย | เหลือรอบนี้ ของบัญชี แยกเงินโอนไปจ่ายบัตรและเงินได้คืนเป็นช่องของตัวเอง
-// เหลือรอบนี้ = รับ + ได้คืน + รับไว้จ่ายบัตร − จ่าย − โอนไปจ่ายบัตร, masked: ซ่อนจำนวนเงิน (บัญชีเงินเดือน)
+// เหลือรอบนี้ = รับ + ได้คืน + รับไว้จ่ายบัตร − จ่าย − โอนไปจ่ายบัตร
 import { fundOf, type AccountRest, type CycleSummary } from '#shared/utils/stats'
 
 // rest: ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ, fromLast: เงินเดือนที่แล้วที่รับโอนมา (อยู่ในรายรับแล้ว แยกออกมาให้เห็น)
-const props = withDefaults(defineProps<{ summary: CycleSummary; masked?: boolean; fromLast?: number; rest?: AccountRest }>(), {
+const props = withDefaults(defineProps<{ summary: CycleSummary; fromLast?: number; rest?: AccountRest; showNet?: boolean }>(), {
   fromLast: 0,
   rest: () => ({ remain: 0, bill: 0, advance: 0 }),
 })
@@ -24,8 +24,8 @@ const allExtras = computed(() =>
     { label: 'โอนไปจ่ายบัตร', value: fund.value.out, color: 'text-accent' },
   ].filter((x) => x.value),
 )
-// ยังไม่มีรายจ่ายในรอบ: เหลือรอบนี้ซ้ำกับคงเหลือ ไม่ต้องแสดง
-const hasOut = computed(() => !!props.summary.expense)
+// เหลือรอบนี้แสดงเฉพาะบัญชีที่ต่างจากคงเหลือ (บัญชีเงินเดือน) และมีรายจ่ายแล้ว
+const hasOut = computed(() => props.showNet && !!props.summary.expense)
 // จากเดือนที่แล้ว รับ จ่าย แล้วตามด้วยยอดเสริม ปิดด้วยเหลือรอบนี้
 const columns = computed(() => [
   ...main.value,
@@ -41,8 +41,7 @@ const columns = computed(() => [
       <div v-for="c in columns" :key="c.label">
         <div class="text-[11px] leading-4 text-muted">{{ c.label }}</div>
         <div class="text-sm leading-5 font-semibold" :class="c.color">
-          <template v-if="masked">{{ MASK }}</template>
-          <template v-else>{{ c.value < 0 ? '−' : '' }}<CountUp :value="Math.abs(c.value)" /></template>
+          {{ c.value < 0 ? '−' : '' }}<CountUp :value="Math.abs(c.value)" />
         </div>
       </div>
     </div>

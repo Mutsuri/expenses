@@ -1,25 +1,27 @@
 <script setup lang="ts">
 import { bankById } from '#shared/utils/banks'
-import { cycleOf, daysBetween, shiftCycle, todayISO } from '#shared/utils/cycle'
+import { cycleOf, daysBetween, shiftCycle } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardPayCover, cardReserve, ignoreCashShare, inCycle, inOverview, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
+import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardReserve, inCycle, inOverview, involves, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
 
-const { state, netTxs, hasSalary, cycleSettings } = useStore()
+const { state, netTxs, cardTxs, cover, hasSalary, cycleSettings, today } = useStore()
 const { displayName } = useAuth()
-const today = todayISO()
 
-const cycle = computed(() => cycleOf(today, cycleSettings.value))
+const todayParts = computed(() => {
+  const [day, month] = formatDay(today.value).split(' ')
+  return { day, month }
+})
+const cycle = computed(() => cycleOf(today.value, cycleSettings.value))
 const nextPayday = computed(() => shiftCycle(cycle.value.key, 1, cycleSettings.value).start)
 const paydayText = computed(() => {
-  if (!hasSalary.value) return `อีก ${daysBetween(today, nextPayday.value)} วันขึ้นเดือนใหม่`
-  return today === cycle.value.start ? 'เงินเดือนออกวันนี้' : `อีก ${daysBetween(today, nextPayday.value)} วันเงินเดือนออก`
+  if (!hasSalary.value) return `อีก ${daysBetween(today.value, nextPayday.value)} วันขึ้นเดือนใหม่`
+  return today.value === cycle.value.start ? 'เงินเดือนออกวันนี้' : `อีก ${daysBetween(today.value, nextPayday.value)} วันเงินเดือนออก`
 })
 
 // บัญชีรับเงินเดือนขึ้นก่อน พร้อมรับ-จ่ายรอบนี้ของแต่ละบัญชี (รวมเงินโอนเข้า-ออก เหมือนหน้าบัญชี)
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
-const cover = computed(() => cardPayCover(netTxs.value))
 const accounts = computed(() =>
   [...state.accounts]
     .sort((a, b) => Number(!!b.salary) - Number(!!a.salary))
@@ -28,7 +30,7 @@ const accounts = computed(() =>
       const cycleTxs = inCycle(txs, cycle.value)
       const sum = accountSummary(a as Account, txs, cycle.value, salaryIds.value, cover.value)
       const credit = isCredit(a)
-      const bill = credit ? cardBill(a, txs, today) : null
+      const bill = credit ? cardBill(a, txs, today.value) : null
       return {
         ...a, credit, bill, balance: balanceOf(a, txs),
         cashback: credit ? sum.income + nettedCashback(cycleTxs, new Set([a.id])) : 0,
@@ -52,8 +54,7 @@ const totalBalance = computed(() => others.value.reduce((s, a) => s + a.balance,
 const cards = computed(() => accounts.value.filter((a) => a.credit))
 const spend = computed(() => {
   const ids = new Set(cards.value.map((a) => a.id))
-  const cash = new Set(state.accounts.filter(isCash).map((a) => a.id))
-  return totalSpend(total.value, cardOwnSpend(ignoreCashShare(inCycle(netTxs.value, cycle.value), ids, cash), ids))
+  return totalSpend(total.value, cardOwnSpend(inCycle(cardTxs.value, cycle.value), ids))
 })
 // ยอดใหญ่ไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว
 const reserve = computed(() =>
@@ -80,6 +81,17 @@ const cardsCurrent = computed(() => cards.value.reduce((s, a) => s + (a.bill?.cu
         <CycleNotice />
 
         <section class="hero-shine rise rounded-[22px] bg-linear-135 from-[#2f6fed] via-[#6a4ff0] to-[#2f6fed] p-[18px] text-white">
+          <!-- วันนี้: แผ่นปฏิทินขาว -->
+          <div class="mb-3 flex items-center gap-3 border-b border-white/25 pb-3">
+            <div class="w-[60px] flex-none overflow-hidden rounded-[14px] bg-white text-center shadow-lg" aria-hidden="true">
+              <div class="bg-[#e5484d] py-0.5 text-xs font-bold">{{ todayParts.month }}</div>
+              <div class="py-0.5 text-[28px] leading-9 font-extrabold text-[#3b2fb0] tabular-nums">{{ todayParts.day }}</div>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[13px] opacity-85">วันนี้</div>
+              <div class="text-xl leading-[1.3] font-bold">{{ formatWeekdayYear(today) }}</div>
+            </div>
+          </div>
           <div class="text-[13px] opacity-85">{{ hasSalary ? 'รอบเงินเดือนนี้' : 'เดือนนี้' }}</div>
           <div class="mt-0.5 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span class="text-2xl leading-[1.2] font-bold">{{ formatDay(cycle.start) }} – {{ formatDay(cycle.end) }}</span>
@@ -141,7 +153,7 @@ const cardsCurrent = computed(() => cards.value.reduce((s, a) => s + (a.bill?.cu
                 <div class="text-[17px] font-bold tabular-nums"><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.balance" /></div>
               </div>
             </div>
-            <AccountFlow v-if="!a.credit" :summary="a.cycle" :from-last="a.fromLast" :rest="a.rest" :masked="!!a.salary && salaryHidden" />
+            <AccountFlow v-if="!a.credit" :summary="a.cycle" :from-last="a.fromLast" :rest="a.rest" :show-net="!!a.salary" />
             <div v-if="a.pockets.length" class="mt-1.5 flex flex-wrap gap-1.5 sm:pl-14">
               <span v-for="p in a.pockets" :key="p.id" class="rounded-full bg-card-2 px-2 py-0.5 text-xs tabular-nums">
                 👛 {{ p.name }} <b><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="p.balance" /></b>

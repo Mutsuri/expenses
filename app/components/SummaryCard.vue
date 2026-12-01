@@ -2,19 +2,20 @@
 import type { CycleRow } from '#shared/utils/history'
 import { fundOf } from '#shared/utils/stats'
 
-// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน (from: ที่มาย่อย), lastIn: เงินเดือนที่แล้วที่อยู่ในรายรับของรอบ (แยกออก)
-withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; lastIn?: number; incomeParts?: { label: string; value: number; from?: { label: string; value: number }[] }[] }>(), {
+// credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป, netted: CashBack ที่หักในรายการแล้ว (ไม่อยู่ในรายรับของรอบ), incomeParts: รายรับมาจากไหน (from: ที่มาย่อย), carry: เงินเหลือจากเดือนที่แล้วที่อยู่ในบัญชี (นับรวมในรายรับ)
+const props = withDefaults(defineProps<{ row: CycleRow; credit?: boolean; netted?: number; carry?: number; incomeParts?: { label: string; value: number; from?: { label: string; value: number }[] }[] }>(), {
   netted: 0,
-  lastIn: 0,
+  carry: 0,
   incomeParts: () => [],
 })
+const hasLast = computed(() => props.incomeParts.some((p) => p.label === 'จากเดือนที่แล้ว'))
 </script>
 
 <template>
   <div class="card grid grid-cols-2 gap-2.5">
     <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
-      <div class="text-[13px] text-muted">{{ credit ? 'CashBack' : 'รายรับ' }}</div>
-      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="row.summary.income + netted - lastIn" /></div>
+      <div class="text-[13px] text-muted">{{ credit ? 'CashBack' : hasLast ? 'เงินเข้ารวม' : 'รายรับ' }}</div>
+      <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="row.summary.income + netted + carry" /></div>
       <div v-if="incomeParts.length" class="mt-0.5 text-xs tabular-nums text-muted">
         <div v-for="p in incomeParts" :key="p.label">
           {{ p.label }} <CountUp :value="p.value" />

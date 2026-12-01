@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { bankById } from '#shared/utils/banks'
 import { accountCycles, type CycleRow } from '#shared/utils/history'
-import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
-import { formatCycleShort, formatDay } from '#shared/utils/format'
+import { cycleOf, shiftCycle, todayISO, type Cycle } from '#shared/utils/cycle'
+import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountCategoryOf, accountRest, accountSummary, balanceOf, carrySpent, carryTransfers, EXTRA_INCOME, cardPayCover, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, restParts, signedFor, summarize, toPocketParts, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, balanceOf, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
-const { state, netTxs, cycleSettings } = useStore()
+const { state, netTxs, cardTxs, cover, cycleSettings } = useStore()
 const route = useRoute()
 const id = route.params.id as string
 
@@ -25,24 +25,87 @@ const balance = computed(() => (account.value ? balanceOf(account.value, txs.val
 const { hidden: salaryHidden } = useHideSalary()
 // บัตรเครดิต: แสดงยอดใช้ไปของรอบนี้แทนยอดคงเหลือ
 const credit = computed(() => !!account.value && isCredit(account.value))
+// ยอดของบัตรคิดจากมุมบัตร (ช่วยออกที่คืนเป็นเงินสดนับเป็นจ่ายเอง) เหมือนหน้าภาพรวม
+const viewTxs = computed(() => (credit.value ? cardTxs.value.filter((t) => involves(t, id)) : txs.value))
 // บัตรเครดิต: บิลที่สรุปแล้ว (ชำระแล้วเป็น 0) และยอดรอบบิลที่กำลังใช้
 const bill = computed(() => (account.value && credit.value ? cardBill(account.value, txs.value, todayISO()) : null))
 const periodSummary = computed(() =>
-  bill.value ? summarize(inCycle(txs.value, { start: bill.value.periodStart, end: todayISO() }), 0, id) : null,
+  bill.value ? summarize(inCycle(viewTxs.value, { start: bill.value.periodStart, end: todayISO() }), 0, id) : null,
 )
 // ย้ายเงินเหลืออัตโนมัติไม่แสดงเป็นรายการ และไม่นับเข้า/ออก (นับเป็นเงินเดิมในกระเป๋าปลายทาง)
 const cycleTxs = computed(() => inCycle(txs.value, cycle.value).filter((t) => !t.auto))
 
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const history = computed(() =>
-  account.value ? accountCycles(account.value, netTxs.value, cycleSettings.value, todayISO(), salaryIds.value) : [],
+  account.value ? accountCycles(account.value, credit.value ? cardTxs.value : netTxs.value, cycleSettings.value, todayISO(), salaryIds.value, cover.value) : [],
 )
-// สถิติของบัตร: CashBack รวมที่หักในรายการแล้วด้วย (เหมือนกล่องสรุป)
-const statRows = computed<CycleRow[]>(() =>
-  credit.value
-    ? history.value.map((r) => ({ ...r, summary: { ...r.summary, income: r.summary.income + nettedCashback(inCycle(txs.value, r.cycle), new Set([id])) } }))
-    : history.value,
+// เงินเดิมในกระเป๋าตอนขึ้นรอบ (หลังย้ายเงินเหลืออัตโนมัติ ไม่รวมที่โอนออกไปให้บัญชีอื่นใช้ต่อ)
+function pocketOpening(a: Account, pocketId: string, c: Cycle) {
+  const sent = carrySpent(a, txs.value, c, salaryIds.value).reduce((sum, x) => (resolvePocket(a, x.tx.pocket) === pocketId ? sum + x.amount : sum), 0)
+  return pocketBalance(a, txs.value.filter((t) => txDate(t) < c.start || (t.auto && t.date === c.start)), pocketId) - sent
+}
+// สถิติแยกตามกระเป๋า เริ่มที่กระเป๋าแรก ('' = ทุกกระเป๋า)
+const statPick = ref<string>()
+const statPockets = computed(() => {
+  const list = pocketsOf(account.value)
+  return list.length ? [...list.map((x) => ({ id: x.id, name: x.name })), { id: '', name: 'ทุกกระเป๋า' }] : []
+})
+const statPocket = computed(() => statPick.value ?? statPockets.value[0]?.id ?? '')
+// ยกมา + รับ − จ่าย = คงเหลือ ส่วนที่ไม่อยู่ในรับ/จ่ายบอกไว้ใต้ช่อง (ยกมาของรอบ = คงเหลือรอบก่อน + ที่กระเป๋าอื่นย้ายมาให้ตอนขึ้นรอบ)
+interface StatRow extends CycleRow {
+  opening: number
+  notes: { opening: string; income: string; expense: string; closing: string }
+}
+const shownStats = computed<StatRow[]>(() => {
+  const a = account.value as Account | undefined
+  if (!a) return []
+  const none = { opening: '', income: '', expense: '', closing: '' }
+  // สถิติของบัตร: CashBack รวมที่หักในรายการแล้วด้วย (เหมือนกล่องสรุป)
+  if (credit.value)
+    return history.value.map((h) => ({ ...h, opening: h.carriedIn + h.starting, notes: none, summary: { ...h.summary, income: h.summary.income + nettedCashback(inCycle(txs.value, h.cycle), new Set([id])) } }))
+  const pocketId = statPocket.value
+  const autos = pocketId ? txs.value.filter((t) => t.auto) : []
+  const rows = history.value.map((h): StatRow => {
+    const { start, end } = h.cycle
+    let summary = h.summary
+    let opening = h.carriedIn + h.starting
+    if (pocketId) {
+      const list = inCycle(txs.value, h.cycle).filter((t) => !t.auto).flatMap((t) => txInPocket(t, a, pocketId) ?? [])
+      const closing = pocketBalance(a, txs.value.filter((t) => txDate(t) <= end), pocketId)
+      summary = { ...accountSummary(a, txs.value, h.cycle, salaryIds.value, cover.value, list), closing }
+      opening = pocketBalance(a, txs.value.filter((t) => txDate(t) < start || (t.auto && t.date === start)), pocketId)
+    }
+    const next = shiftCycle(h.cycle.key, 1, cycleSettings.value).start
+    const sentTo = pockets.value.find((x) => x.id === autos.find((t) => t.date === next && t.pocket === pocketId)?.toPocket)?.name
+    const got = autos.reduce((v, t) => (t.date === start && t.toPocket === pocketId ? v + t.amount : v), 0)
+    const moved = carrySpent(a, txs.value, h.cycle, salaryIds.value).reduce((v, x) => (!pocketId || resolvePocket(a, x.tx.pocket) === pocketId ? v + x.amount : v), 0)
+    const diff = summary.closing - (opening + summary.income - summary.expense - moved)
+    // ออกแทนคนอื่น (ไม่ได้คืนเข้าบัญชีนี้) นับเป็นจ่าย ให้แถวลงตัว
+    if (diff < 0) summary = { ...summary, expense: summary.expense - diff }
+    return {
+      ...h, summary, opening,
+      notes: {
+        opening: got ? `รวมย้ายมา ${formatMoney(got)}` : '',
+        income: diff > 0 ? `ได้คืน ${formatMoney(diff)}` : '',
+        expense: moved ? `โอนไปใช้ต่อ ${formatMoney(moved)}` : '',
+        closing: sentTo ? `→ ย้ายไป${sentTo}` : '',
+      },
+    }
+  })
+  // รอบก่อนมีกระเป๋านี้ไม่ต้องแสดง
+  const first = rows.findLastIndex((x) => x.summary.income || x.summary.expense || x.summary.closing)
+  return rows.slice(0, Math.max(first, 0) + 1)
+})
+const STAT_COLS = [
+  { key: 'opening', label: 'ยกมา', color: '' },
+  { key: 'income', label: 'รับ', color: 'text-income' },
+  { key: 'expense', label: 'จ่าย', color: 'text-expense' },
+  { key: 'closing', label: 'คงเหลือ', color: '' },
+] as const
+const statCols = computed(() =>
+  credit.value ? STAT_COLS.slice(1).map((c) => ({ ...c, label: c.key === 'income' ? 'CashBack' : c.key === 'expense' ? 'ใช้ไป' : c.label })) : [...STAT_COLS],
 )
+const statValue = (r: StatRow, key: (typeof STAT_COLS)[number]['key']) => (key === 'opening' ? r.opening : r.summary[key])
 // รอบก่อนเปิดบัญชีไม่มีข้อมูล แสดงเป็นศูนย์
 const row = computed<CycleRow>(
   () =>
@@ -58,49 +121,19 @@ const row = computed<CycleRow>(
 const rest = computed(() => (account.value ? accountRest(account.value as Account, txs.value, cycle.value, salaryIds.value, row.value.summary) : undefined))
 const carry = computed(() => (rest.value ? rest.value.remain + rest.value.bill : 0))
 // เงินเดือนที่แล้วที่บัญชีอื่นโอนมา
-const lastIn = computed(() => new Map(account.value ? carryTransfers(account.value as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value).map((x) => [x.tx.id, x.amount]) : []))
+const lastInTxs = computed(() => (account.value ? carryTransfers(account.value as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value) : []))
+const lastIn = computed(() => new Map(lastInTxs.value.map((x) => [x.tx.id, x.amount])))
 const lastInSum = computed(() => [...lastIn.value.values()].reduce((sum, v) => sum + v, 0))
-// เงินจากเดือนที่แล้วในบัญชีนี้ แยกตามกระเป๋า (ก่อนย้ายอัตโนมัติ) ไม่มีกระเป๋าแยกตามที่มา
-// เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋าใช้ประจำเดือน (กระเป๋าที่ตั้งย้ายเงินเหลือ)
-const carryParts = computed(() => {
-  const a = account.value as Account | undefined
-  if (!a || !rest.value) return []
-  const spent = carrySpent(a, txs.value, cycle.value, salaryIds.value)
-  const ended = txs.value.filter((t) => t.date < cycle.value.start)
-  const billTo = (pocketsOf(a).find((p) => p.sweepTo) ?? pocketsOf(a).find((p) => p.main) ?? pocketsOf(a)[0])?.id
-  const { bill: billLeft } = rest.value
-  const byPocket = pocketsOf(a).map((p) => ({
-    label: p.name,
-    value: spent.reduce((s, x) => (resolvePocket(a, x.tx.pocket) === p.id ? s - x.amount : s), pocketBalance(a, ended, p.id)) + (p.id === billTo ? billLeft : 0),
-  }))
-  return byPocket.reduce((s, p) => s + p.value, 0) === carry.value && byPocket.length ? byPocket : restParts(rest.value)
-})
-// ที่มาทั้งหมดของจากเดือนที่แล้ว รวมที่บัญชีอื่นโอนมา: แยกตามกระเป๋าที่เข้า ไม่มีกระเป๋าแยกตามบัญชีที่โอน (ก้อนเดียวไม่ต้องแจกแจง)
-const carrySources = computed(() => {
-  const a = account.value as Account | undefined
-  if (!a) return []
-  const list = carryParts.value.map((p) => ({ ...p }))
-  const add = (label: string, value: number) => {
-    const found = list.find((p) => p.label === label)
-    if (found) found.value += value
-    else list.push({ label, value })
+const carryHere = computed(() => (account.value && rest.value ? carryParts(account.value as Account, txs.value, cycle.value, salaryIds.value, rest.value) : []))
+// ที่มาของจากเดือนที่แล้ว (ก้อนเดียวไม่ต้องแจกแจง)
+const carryFrom = computed(() => {
+  if (!account.value) return []
+  const nameOf = (aid: string) => {
+    const a = state.accounts.find((x) => x.id === aid)
+    return a?.name || bankById(a?.bankId ?? 'other').name
   }
-  for (const t of txs.value) {
-    let left = lastIn.value.get(t.id) ?? 0
-    if (!left) continue
-    if (pocketsOf(a).length) {
-      for (const p of toPocketParts(t, a)) {
-        const v = Math.min(left, p.amount)
-        left -= v
-        add(pocketsOf(a).find((x) => x.id === p.pocket)?.name ?? '', v)
-      }
-    } else {
-      const from = state.accounts.find((x) => x.id === t.accountId)
-      add(`โอนจาก${from?.name || bankById(from?.bankId ?? 'other').name}`, left)
-    }
-  }
-  const shown = list.filter((p) => p.value)
-  return shown.length > 1 ? shown : []
+  const list = carrySources(account.value as Account, carryHere.value, lastInTxs.value, nameOf)
+  return list.length > 1 ? list : []
 })
 // รายรับมาจากไหน: เงินเดือน / เงินเหลือเดือนที่แล้วที่โอนมา / โอนอื่น / รับไว้จ่ายบัตร / อื่น ๆ (มีอย่างเดียวไม่ต้องแจกแจง)
 const incomeParts = computed(() => {
@@ -111,7 +144,7 @@ const incomeParts = computed(() => {
   const last = lastInSum.value
   const parts: { label: string; value: number; from?: { label: string; value: number }[] }[] = [
     { label: 'เงินเดือน', value: of('salary') },
-    { label: 'จากเดือนที่แล้ว', value: last + carry.value, from: carrySources.value },
+    { label: 'จากเดือนที่แล้ว', value: last + carry.value, from: carryFrom.value },
     { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
     { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
   ]
@@ -152,10 +185,9 @@ const pocketCards = computed(() => {
 })
 // รายการดูได้สองแบบ ตัวกรองรับ/จ่ายและกระเป๋าใช้ร่วมกัน
 const view = ref<'day' | 'category'>('day')
-const cover = computed(() => cardPayCover(netTxs.value))
 const pocketTxs = computed(() => {
   const a = account.value
-  return a && pocketFilter.value ? cycleTxs.value.flatMap((t) => txInPocket(t, a, pocketFilter.value) ?? []) : cycleTxs.value
+  return a && pocketFilter.value ? cycleTxs.value.flatMap((t) => txInPocket(t, a, pocketFilter.value) ?? []) : credit.value ? inCycle(viewTxs.value, cycle.value) : cycleTxs.value
 })
 const breakdown = computed(() => {
   const a = account.value
@@ -167,13 +199,12 @@ const breakdown = computed(() => {
 const pocketCarry = computed(() => {
   const a = account.value as Account | undefined
   if (!a || !pocketFilter.value || !carry.value) return carry.value
-  const sent = carrySpent(a, txs.value, cycle.value, salaryIds.value).reduce((s, x) => (resolvePocket(a, x.tx.pocket) === pocketFilter.value ? s + x.amount : s), 0)
-  return pocketBalance(a, txs.value.filter((t) => txDate(t) < cycle.value.start || (t.auto && t.date === cycle.value.start)), pocketFilter.value) - sent
+  return pocketOpening(a, pocketFilter.value, cycle.value)
 })
 const lastAmount = (t: Transaction) => Math.min(lastIn.value.get(t.id) ?? 0, t.amount)
 const categoryExtra = (category: string) => {
   if (category !== CARRY || !rest.value || !pocketCarry.value) return []
-  return pocketFilter.value ? [{ label: 'เงินเหลือเดิมในกระเป๋า', value: pocketCarry.value }] : carryParts.value.filter((p) => p.value)
+  return pocketFilter.value ? [{ label: 'เงินเหลือเดิมในกระเป๋า', value: pocketCarry.value }] : carryHere.value
 }
 const categoryGroups = computed(() =>
   ([{ type: 'income', label: 'รับ' }, { type: 'expense', label: 'จ่าย' }] as const)
@@ -190,7 +221,7 @@ const categoryGroups = computed(() =>
         if (s.cardPay) byCategory.push({ type: 'income', category: CARD_PAY, amount: s.cardPay })
         byCategory.sort((a, b) => b.amount - a.amount)
       }
-      return { ...g, summary: { ...s, byCategory }, total: byCategory.reduce((sum, c) => (c.category === CARRY ? sum : sum + c.amount), 0) }
+      return { ...g, summary: { ...s, byCategory }, total: byCategory.reduce((sum, c) => sum + c.amount, 0) }
     })
     .filter((g) => g.summary.byCategory.length),
 )
@@ -251,6 +282,7 @@ onMounted(() => window.addEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 function pickCycle(key: string) {
+  if (statPockets.value.length) pocketFilter.value = statPocket.value
   cycleKey.value = key
   tab.value = 'list'
   window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -313,12 +345,26 @@ function pickCycle(key: string) {
         <template v-if="tab === 'list'">
           <CycleNav v-model="cycleKey" />
           <div class="h-2.5" />
-          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :last-in="lastInSum" :income-parts="incomeParts" />
+          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="carry" :income-parts="incomeParts" />
         </template>
 
         <template v-else>
-          <div class="section-title"><span>{{ credit ? 'CashBack–ใช้ไป' : 'รายรับ–รายจ่าย' }} 12 รอบล่าสุด</span><span>แตะแท่งเพื่อดูรายละเอียด</span></div>
-          <CycleChart :rows="statRows" :credit="credit" :selected="cycleKey" @select="cycleKey = $event" />
+          <div class="section-title"><span>{{ credit ? 'CashBack–ใช้ไป' : 'รับ–จ่าย' }} 12 รอบล่าสุด</span><span>แตะแท่งเพื่อดูรายละเอียด</span></div>
+          <div v-if="statPockets.length" class="mb-2 grid rounded-[14px] bg-card-2 p-1" :style="{ gridTemplateColumns: `repeat(${statPockets.length}, minmax(0, 1fr))` }" role="radiogroup" aria-label="สถิติของกระเป๋า">
+            <button
+              v-for="p in statPockets"
+              :key="p.id"
+              type="button"
+              role="radio"
+              :aria-checked="statPocket === p.id"
+              class="truncate rounded-[10px] px-2 py-1.5 text-sm font-semibold"
+              :class="statPocket === p.id ? 'bg-card text-accent shadow-card' : 'text-muted'"
+              @click="statPick = p.id"
+            >
+              {{ p.id ? '👛 ' : '' }}{{ p.name }}
+            </button>
+          </div>
+          <CycleChart :rows="shownStats" :credit="credit" :selected="cycleKey" @select="cycleKey = $event" />
         </template>
       </div>
 
@@ -384,16 +430,18 @@ function pickCycle(key: string) {
           <div class="section-title lg:mt-0 lg:mb-2 lg:min-h-12 lg:items-center"><span>แยกรายรอบ</span></div>
           <!-- คอลัมน์แรกชิดซ้าย ที่เหลือชิดขวา -->
           <div
-            class="card divide-y divide-line px-3 py-1 [&>*]:grid [&>*]:w-full [&>*]:grid-cols-[1.1fr_1fr_1fr_1fr] [&>*]:gap-1.5 [&>*]:px-0.5 [&>*]:py-2.5 [&>*]:text-right [&>*>span:first-child]:text-left"
+            class="card divide-y divide-line px-3 py-1 [&>*]:grid [&>*]:w-full [&>*]:gap-1.5 [&>*]:px-0.5 [&>*]:py-2.5 [&>*]:text-right [&>*>span:first-child]:text-left"
+            :class="credit ? '[&>*]:grid-cols-[1.1fr_1fr_1fr_1fr]' : '[&>*]:grid-cols-[0.75fr_1fr_1fr_1fr_1fr]'"
           >
             <div class="text-xs text-muted">
-              <span>รอบ</span><span>{{ credit ? 'CashBack' : 'รับ' }}</span><span>{{ credit ? 'ใช้ไป' : 'จ่าย' }}</span><span>คงเหลือ</span>
+              <span>รอบ</span><span v-for="c in statCols" :key="c.key">{{ c.label }}</span>
             </div>
-            <button v-for="r in statRows" :key="r.cycle.key" class="text-sm transition-colors hover:text-accent" @click="pickCycle(r.cycle.key)">
+            <button v-for="r in shownStats" :key="r.cycle.key" class="text-xs transition-colors hover:text-accent sm:text-sm" @click="pickCycle(r.cycle.key)">
               <span>{{ formatCycleShort(r.cycle.key) }}</span>
-              <span class="tabular-nums text-income"><CountUp :value="r.summary.income" short /></span>
-              <span class="tabular-nums text-expense"><CountUp :value="r.summary.expense" short /></span>
-              <span class="tabular-nums"><CountUp :value="r.summary.closing" short /></span>
+              <span v-for="c in statCols" :key="c.key" class="min-w-0 tabular-nums" :class="c.color">
+                <CountUp :value="statValue(r, c.key)" />
+                <span v-if="r.notes[c.key]" class="block text-[11px] leading-4 text-muted">{{ r.notes[c.key] }}</span>
+              </span>
             </button>
           </div>
         </template>

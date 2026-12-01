@@ -3,9 +3,9 @@ import { formatCycleLong, formatCycleShort, formatMoney, formatMoneyCompact } fr
 import type { CycleRow } from '#shared/utils/history'
 
 // credit: บัตรเครดิต รายรับคือ CashBack รายจ่ายคือยอดที่ใช้ไป
-const props = defineProps<{ rows: CycleRow[]; selected: string; credit?: boolean }>()
-const incomeLabel = computed(() => (props.credit ? 'CashBack' : 'รายรับ'))
-const expenseLabel = computed(() => (props.credit ? 'ใช้ไป' : 'รายจ่าย'))
+const props = defineProps<{ rows: (CycleRow & { opening?: number })[]; selected: string; credit?: boolean }>()
+const incomeLabel = computed(() => (props.credit ? 'CashBack' : 'รับ'))
+const expenseLabel = computed(() => (props.credit ? 'ใช้ไป' : 'จ่าย'))
 const emit = defineEmits<{ select: [key: string] }>()
 
 // เก่าสุดอยู่ซ้าย สูงสุด 12 รอบ
@@ -94,6 +94,10 @@ function bar(x: number, v: number) {
     <div v-if="active" class="mt-3 border-t border-line pt-3">
       <b class="mb-2 block">รอบ{{ formatCycleLong(active.cycle.key) }}</b>
       <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm min-[420px]:grid-cols-4">
+        <div v-if="!credit">
+          <dt class="text-xs text-muted">ยกมา</dt>
+          <dd class="font-semibold tabular-nums">{{ formatMoney(active.opening ?? 0) }}</dd>
+        </div>
         <div>
           <dt class="text-xs text-muted">{{ incomeLabel }}</dt>
           <dd class="font-semibold tabular-nums text-income">{{ formatMoney(active.summary.income) }}</dd>
@@ -102,7 +106,7 @@ function bar(x: number, v: number) {
           <dt class="text-xs text-muted">{{ expenseLabel }}</dt>
           <dd class="font-semibold tabular-nums text-expense">{{ formatMoney(active.summary.expense) }}</dd>
         </div>
-        <div>
+        <div v-if="credit">
           <dt class="text-xs text-muted">สุทธิ</dt>
           <dd class="font-semibold tabular-nums">{{ formatMoney(active.summary.net, { sign: true }) }}</dd>
         </div>

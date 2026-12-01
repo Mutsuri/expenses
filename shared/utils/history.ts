@@ -2,7 +2,7 @@
 // คงเหลือ = ยกมาจากรอบก่อน + ยอดเริ่มต้นบัญชี (เฉพาะรอบแรก) + รายรับ − รายจ่าย + เงินโอนเข้า−ออก (+ ชำระบัตรที่บัตรได้รับ)
 
 import { cycleOf, shiftCycle, toISO, type Cycle, type CycleSettings } from './cycle'
-import { accountSummary, cardPayCover, involves, type Account, type CycleSummary, type Transaction } from './stats'
+import { accountSummary, cardPayCover, involves, type Account, type Cover, type CycleSummary, type Transaction } from './stats'
 
 export interface CycleRow {
   cycle: Cycle
@@ -21,9 +21,10 @@ export function accountCycles(
   today: string,
   /** บัญชีรับเงินเดือน: เงินที่โอนมาจากบัญชีนี้นับเป็นหมวดเงินเดือน */
   salaryIds: ReadonlySet<string> = new Set(),
+  /** ส่วนของการชำระบัตรที่คนอื่นช่วยออก */
+  cover: Cover = cardPayCover(all),
 ): CycleRow[] {
   const txs = all.filter((t) => involves(t, account.id))
-  const cover = cardPayCover(all)
   const current = cycleOf(today, s)
   const firstDate = txs.reduce((min, t) => (t.date < min ? t.date : min), toISO(new Date(account.createdAt)))
   let c = cycleOf(firstDate < today ? firstDate : today, s)

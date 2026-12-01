@@ -6,9 +6,9 @@ import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountCategoryOf, accountRest, accountSummary, balanceOf, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
-const { state, netTxs, cardTxs, cover, cycleSettings } = useStore()
+const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
 const route = useRoute()
 const id = route.params.id as string
 
@@ -25,8 +25,10 @@ const balance = computed(() => (account.value ? balanceOf(account.value, txs.val
 const { hidden: salaryHidden } = useHideSalary()
 // บัตรเครดิต: แสดงยอดใช้ไปของรอบนี้แทนยอดคงเหลือ
 const credit = computed(() => !!account.value && isCredit(account.value))
-// ยอดของบัตรคิดจากมุมบัตร (ช่วยออกที่คืนเป็นเงินสดนับเป็นจ่ายเอง) เหมือนหน้าภาพรวม
-const viewTxs = computed(() => (credit.value ? cardTxs.value.filter((t) => involves(t, id)) : txs.value))
+// ช่วยออกที่คืนเป็นเงินสดนับเป็นจ่ายเอง เหมือนหน้าภาพรวม (หน้าเงินสดเองนับเงินได้คืนตามจริง)
+const cash = computed(() => !!account.value && isCash(account.value))
+const viewTxs = computed(() => (cash.value ? txs.value : ownTxs.value.filter((t) => involves(t, id))))
+const viewCycleTxs = computed(() => inCycle(viewTxs.value, cycle.value).filter((t) => !t.auto))
 // บัตรเครดิต: บิลที่สรุปแล้ว (ชำระแล้วเป็น 0) และยอดรอบบิลที่กำลังใช้
 const bill = computed(() => (account.value && credit.value ? cardBill(account.value, txs.value, todayISO()) : null))
 const periodSummary = computed(() =>
@@ -37,7 +39,7 @@ const cycleTxs = computed(() => inCycle(txs.value, cycle.value).filter((t) => !t
 
 const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
 const history = computed(() =>
-  account.value ? accountCycles(account.value, credit.value ? cardTxs.value : netTxs.value, cycleSettings.value, todayISO(), salaryIds.value, cover.value) : [],
+  account.value ? accountCycles(account.value, cash.value ? netTxs.value : ownTxs.value, cycleSettings.value, todayISO(), salaryIds.value, cover.value) : [],
 )
 // เงินเดิมในกระเป๋าตอนขึ้นรอบ (หลังย้ายเงินเหลืออัตโนมัติ ไม่รวมที่โอนออกไปให้บัญชีอื่นใช้ต่อ)
 function pocketOpening(a: Account, pocketId: string, c: Cycle) {
@@ -70,9 +72,9 @@ const shownStats = computed<StatRow[]>(() => {
     let summary = h.summary
     let opening = h.carriedIn + h.starting
     if (pocketId) {
-      const list = inCycle(txs.value, h.cycle).filter((t) => !t.auto).flatMap((t) => txInPocket(t, a, pocketId) ?? [])
+      const list = inCycle(viewTxs.value, h.cycle).filter((t) => !t.auto).flatMap((t) => txInPocket(t, a, pocketId) ?? [])
       const closing = pocketBalance(a, txs.value.filter((t) => txDate(t) <= end), pocketId)
-      summary = { ...accountSummary(a, txs.value, h.cycle, salaryIds.value, cover.value, list), closing }
+      summary = { ...accountSummary(a, viewTxs.value, h.cycle, salaryIds.value, cover.value, list), closing }
       opening = pocketBalance(a, txs.value.filter((t) => txDate(t) < start || (t.auto && t.date === start)), pocketId)
     }
     const next = shiftCycle(h.cycle.key, 1, cycleSettings.value).start
@@ -123,7 +125,6 @@ const carry = computed(() => (rest.value ? rest.value.remain + rest.value.bill :
 // เงินเดือนที่แล้วที่บัญชีอื่นโอนมา
 const lastInTxs = computed(() => (account.value ? carryTransfers(account.value as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value) : []))
 const lastIn = computed(() => new Map(lastInTxs.value.map((x) => [x.tx.id, x.amount])))
-const lastInSum = computed(() => [...lastIn.value.values()].reduce((sum, v) => sum + v, 0))
 const carryHere = computed(() => (account.value && rest.value ? carryParts(account.value as Account, txs.value, cycle.value, salaryIds.value, rest.value) : []))
 // ที่มาของจากเดือนที่แล้ว (ก้อนเดียวไม่ต้องแจกแจง)
 const carryFrom = computed(() => {
@@ -139,16 +140,20 @@ const carryFrom = computed(() => {
 const incomeParts = computed(() => {
   const a = account.value
   if (!a || credit.value) return []
-  const s = row.value.summary
+  // เลือกกระเป๋าอยู่: เฉพาะกระเป๋านั้น
+  const s = breakdown.value
+  const had = pocketCarry.value
   const of = (category: string) => s.byCategory.find((c) => c.type === 'income' && c.category === category)?.amount ?? 0
-  const last = lastInSum.value
+  const last = pocketLast.value
+  const moved = pocketMoved.value.reduce((sum, x) => sum + x.value, 0)
+  const from = !pocketFilter.value ? carryFrom.value : moved ? [{ label: 'เหลือเดิมในกระเป๋า', value: last + had - moved }, ...pocketMoved.value].filter((x) => x.value) : []
   const parts: { label: string; value: number; from?: { label: string; value: number }[] }[] = [
     { label: 'เงินเดือน', value: of('salary') },
-    { label: 'จากเดือนที่แล้ว', value: last + carry.value, from: carryFrom.value },
+    { label: 'จากเดือนที่แล้ว', value: last + had, from },
     { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
     { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
   ]
-  const list = [...parts, { label: 'อื่น ๆ', value: s.income + carry.value - parts.reduce((sum, p) => sum + p.value, 0) }].filter((p) => p.value)
+  const list = [...parts, { label: 'อื่น ๆ', value: s.income + had - parts.reduce((sum, p) => sum + p.value, 0) }].filter((p) => p.value)
   return list.length > 1 || list.some((p) => p.label !== 'เงินเดือน' && p.label !== 'อื่น ๆ') ? list : []
 })
 
@@ -187,24 +192,35 @@ const pocketCards = computed(() => {
 const view = ref<'day' | 'category'>('day')
 const pocketTxs = computed(() => {
   const a = account.value
-  return a && pocketFilter.value ? cycleTxs.value.flatMap((t) => txInPocket(t, a, pocketFilter.value) ?? []) : credit.value ? inCycle(viewTxs.value, cycle.value) : cycleTxs.value
+  return a && pocketFilter.value ? viewCycleTxs.value.flatMap((t) => txInPocket(t, a, pocketFilter.value) ?? []) : viewCycleTxs.value
 })
 const breakdown = computed(() => {
   const a = account.value
   if (!a || !pocketFilter.value) return row.value.summary
-  return accountSummary(a as Account, txs.value, cycle.value, salaryIds.value, cover.value, pocketTxs.value)
+  return accountSummary(a as Account, viewTxs.value, cycle.value, salaryIds.value, cover.value, pocketTxs.value)
 })
 // หมวดรวมเงินได้คืนและชำระบัตรที่บัตรได้รับด้วย ให้ครบทุกรายการเหมือนดูตามวัน (ไม่ได้นับเป็นรายรับ)
 // จากเดือนที่แล้วของกระเป๋าที่เลือก (ทุกกระเป๋า = ทั้งบัญชี)
 const pocketCarry = computed(() => {
   const a = account.value as Account | undefined
   if (!a || !pocketFilter.value || !carry.value) return carry.value
-  return pocketOpening(a, pocketFilter.value, cycle.value)
+  const pocketId = pocketFilter.value
+  // เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋าใช้ประจำเดือน เหมือนที่แจกแจงในกล่องสรุป (carryParts)
+  const before = txs.value.filter((t) => txDate(t) < cycle.value.start)
+  const billHere = pocketBalance(a, before, pocketId) - pocketBalance(a, txs.value.filter((t) => t.date < cycle.value.start), pocketId)
+  return pocketOpening(a, pocketId, cycle.value) - billHere + (billPocket(a) === pocketId ? (rest.value?.bill ?? 0) : 0)
 })
+// เงินเหลือรอบก่อนที่กระเป๋าอื่นย้ายมาให้กระเป๋าที่เลือก
+const pocketMoved = computed(() =>
+  txs.value.filter((t) => t.auto && t.date === cycle.value.start && t.toPocket === pocketFilter.value).map((t) => ({ label: `ย้ายจาก${pockets.value.find((x) => x.id === t.pocket)?.name ?? ''}`, value: t.amount })),
+)
+const pocketLast = computed(() => pocketTxs.value.reduce((sum, t) => sum + lastAmount(t), 0))
 const lastAmount = (t: Transaction) => Math.min(lastIn.value.get(t.id) ?? 0, t.amount)
 const categoryExtra = (category: string) => {
   if (category !== CARRY || !rest.value || !pocketCarry.value) return []
-  return pocketFilter.value ? [{ label: 'เงินเหลือเดิมในกระเป๋า', value: pocketCarry.value }] : carryHere.value
+  if (!pocketFilter.value) return carryHere.value
+  const old = pocketCarry.value - pocketMoved.value.reduce((sum, x) => sum + x.value, 0)
+  return [{ label: 'เงินเหลือเดิมในกระเป๋า', value: old }, ...pocketMoved.value].filter((x) => x.value)
 }
 const categoryGroups = computed(() =>
   ([{ type: 'income', label: 'รับ' }, { type: 'expense', label: 'จ่าย' }] as const)
@@ -214,7 +230,7 @@ const categoryGroups = computed(() =>
       let byCategory = s.byCategory.filter((c) => c.type === g.type)
       if (g.type === 'income') {
         // เงินเดือนที่แล้วที่โอนมา ย้ายจากรับโอนมารวมเป็นก้อนเดียว
-        const last = pocketTxs.value.reduce((sum, t) => sum + lastAmount(t), 0)
+        const last = pocketLast.value
         byCategory = byCategory.map((c) => (c.category === TRANSFER_IN ? { ...c, amount: c.amount - last } : c)).filter((c) => c.amount)
         if (last + pocketCarry.value > 0) byCategory.push({ type: 'income', category: CARRY, amount: last + pocketCarry.value })
         if (s.refunded) byCategory.push({ type: 'income', category: REIMBURSE, amount: s.refunded })
@@ -345,7 +361,7 @@ function pickCycle(key: string) {
         <template v-if="tab === 'list'">
           <CycleNav v-model="cycleKey" />
           <div class="h-2.5" />
-          <SummaryCard :row="row" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="carry" :income-parts="incomeParts" />
+          <SummaryCard :row="{ ...row, summary: breakdown }" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="pocketCarry" :income-parts="incomeParts" />
         </template>
 
         <template v-else>
@@ -364,7 +380,7 @@ function pickCycle(key: string) {
               {{ p.id ? '👛 ' : '' }}{{ p.name }}
             </button>
           </div>
-          <CycleChart :rows="shownStats" :credit="credit" :selected="cycleKey" @select="cycleKey = $event" />
+          <CycleChart :rows="shownStats" :credit="credit" :masked="account.salary && salaryHidden" :selected="cycleKey" @select="cycleKey = $event" />
         </template>
       </div>
 
@@ -439,7 +455,8 @@ function pickCycle(key: string) {
             <button v-for="r in shownStats" :key="r.cycle.key" class="text-xs transition-colors hover:text-accent sm:text-sm" @click="pickCycle(r.cycle.key)">
               <span>{{ formatCycleShort(r.cycle.key) }}</span>
               <span v-for="c in statCols" :key="c.key" class="min-w-0 tabular-nums" :class="c.color">
-                <CountUp :value="statValue(r, c.key)" />
+                <template v-if="account.salary && salaryHidden && (c.key === 'opening' || c.key === 'closing')">{{ MASK }}</template>
+                <CountUp v-else :value="statValue(r, c.key)" />
                 <span v-if="r.notes[c.key]" class="block text-[11px] leading-4 text-muted">{{ r.notes[c.key] }}</span>
               </span>
             </button>

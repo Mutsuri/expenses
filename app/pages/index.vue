@@ -4,9 +4,9 @@ import { cycleOf, daysBetween, shiftCycle } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardReserve, inCycle, inOverview, involves, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
+import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardReserve, inCycle, inOverview, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
 
-const { state, netTxs, cardTxs, cover, hasSalary, cycleSettings, today } = useStore()
+const { state, netTxs, ownTxs, cover, hasSalary, cycleSettings, today } = useStore()
 const { displayName } = useAuth()
 
 const todayParts = computed(() => {
@@ -28,7 +28,7 @@ const accounts = computed(() =>
     .map((a) => {
       const txs = netTxs.value.filter((t) => involves(t, a.id))
       const cycleTxs = inCycle(txs, cycle.value)
-      const sum = accountSummary(a as Account, txs, cycle.value, salaryIds.value, cover.value)
+      const sum = accountSummary(a as Account, isCash(a) ? txs : ownTxs.value, cycle.value, salaryIds.value, cover.value)
       const credit = isCredit(a)
       const bill = credit ? cardBill(a, txs, today.value) : null
       return {
@@ -47,14 +47,14 @@ const { hidden: salaryHidden } = useHideSalary()
 // ภาพรวมรอบนี้ ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เหมือนหน้าภาพรวม)
 const others = computed(() => accounts.value.filter(inOverview))
 const total = computed(() =>
-  summarizeGroup(inCycle(netTxs.value, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
+  summarizeGroup(inCycle(ownTxs.value, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
 )
 const totalBalance = computed(() => others.value.reduce((s, a) => s + a.balance, 0))
 // รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด ส่วนยอดบัตร (หัก CashBack แล้ว) แยกไว้อีกบรรทัด
 const cards = computed(() => accounts.value.filter((a) => a.credit))
 const spend = computed(() => {
   const ids = new Set(cards.value.map((a) => a.id))
-  return totalSpend(total.value, cardOwnSpend(inCycle(cardTxs.value, cycle.value), ids))
+  return totalSpend(total.value, cardOwnSpend(inCycle(ownTxs.value, cycle.value), ids))
 })
 // ยอดใหญ่ไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว
 const reserve = computed(() =>

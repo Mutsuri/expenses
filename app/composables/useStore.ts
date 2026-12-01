@@ -5,7 +5,7 @@ import { cardFunding } from '#shared/utils/funding'
 import { DEFAULT_HOLIDAYS } from '#shared/utils/holidays'
 import { installmentOf, planInstallments } from '#shared/utils/installment'
 import { DEFAULT_OWNER, usesSalary } from '#shared/utils/users'
-import { cardPayCover, ignoreCashShare, involves, isCash, isCredit, type Account, type Transaction } from '#shared/utils/stats'
+import { cardPayCover, ignoreCashShare, involves, isCash, type Account, type Transaction } from '#shared/utils/stats'
 import { withSweeps } from '#shared/utils/sweep'
 import { mergeRemote, mergeSettings, type Settings, type SyncResponse, type Tombstone } from '#shared/utils/sync'
 
@@ -61,13 +61,13 @@ if (import.meta.client) {
 
 // รายการสำหรับแสดงผลและสรุปยอด (หัก CashBack ที่ตัวรายการ และรวมรายการย้ายเงินเหลืออัตโนมัติ) ฟอร์มแก้ไขและ sync ใช้ state.transactions
 const netTxs = computed(() => withSweeps(netCashback(state.transactions), state.accounts, cycleSettings.value, today.value))
-// มุมของบัตร: ช่วยออกที่คืนเป็นเงินสดนับเป็นส่วนที่จ่ายเอง (ต้องใช้เงินในธนาคารจ่ายบัตรแทน)
-const cardTxs = computed(() => {
+// มุมของบัญชีและบัตร: ช่วยออกที่คืนเป็นเงินสดนับเป็นส่วนที่จ่ายเอง (เงินในธนาคารออกไปเต็ม ส่วนเงินสดได้คืนแยกต่างหาก)
+const ownTxs = computed(() => {
   const idsOf = (match: (a: Account) => boolean) => new Set(state.accounts.filter((a) => match(a as Account)).map((a) => a.id))
-  return ignoreCashShare(netTxs.value, idsOf(isCredit), idsOf(isCash))
+  return ignoreCashShare(netTxs.value, idsOf((a) => !isCash(a)), idsOf(isCash))
 })
 // ส่วนของการชำระบัตรที่คนอื่นช่วยออก
-const cover = computed(() => cardPayCover(cardTxs.value))
+const cover = computed(() => cardPayCover(ownTxs.value))
 // โอนไปจ่ายบัตรก้อนไหนจ่ายของรายการไหน
 const funding = computed(() => cardFunding(netTxs.value, state.accounts))
 
@@ -181,7 +181,7 @@ export function useStore() {
   return {
     state: readonly(state),
     netTxs,
-    cardTxs,
+    ownTxs,
     cover,
     today,
     funding,

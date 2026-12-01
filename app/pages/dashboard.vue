@@ -11,7 +11,7 @@ import { CARD_PAY, CARRY, categoryById, type TxType } from '#shared/utils/catego
 import { activePlans } from '#shared/utils/installment'
 import { accountRest, cardDebt, cardOwnSpend, cardReserve, carryParts, carrySources, carryTransfers, groupCategoryOf, inCycle, inOverview, isCredit, overview, ownAmount, pocketsOf, sharedPending, totalSpend, unpaidBefore, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
-const { state, netTxs, cardTxs, cover, cycleSettings } = useStore()
+const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
 
 const cycleKey = ref(cycleOf(todayISO(), cycleSettings.value).key)
 const cycle = computed(() => shiftCycle(cycleKey.value, 0, cycleSettings.value))
@@ -19,9 +19,9 @@ const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).
 
 const bankAccounts = computed(() => state.accounts.filter(inOverview))
 const creditAccounts = computed(() => state.accounts.filter(isCredit))
-const bank = computed(() => overview(bankAccounts.value, netTxs.value, cycle.value, salaryIds.value, cover.value))
+const bank = computed(() => overview(bankAccounts.value, ownTxs.value, cycle.value, salaryIds.value, cover.value))
 // ฝั่งบัตรไม่นับช่วยออกที่ได้คืนเป็นเงินสด
-const credit = computed(() => overview(creditAccounts.value, cardTxs.value, cycle.value, salaryIds.value))
+const credit = computed(() => overview(creditAccounts.value, ownTxs.value, cycle.value, salaryIds.value))
 
 // แตะบัตรเพื่อขยายดูรายการในรอบนี้ (ดูอย่างเดียว) ใหม่สุดก่อน
 const openCards = ref(new Set<string>())
@@ -48,7 +48,7 @@ const anyDue = computed(() => creditAccounts.value.some((a) => dueOf(a.id) > 0))
 const splitOf = (ids: ReadonlySet<string>) => {
   let spent = 0
   let shared = 0
-  for (const t of inCycle(cardTxs.value, cycle.value)) {
+  for (const t of inCycle(ownTxs.value, cycle.value)) {
     if (t.type !== 'expense' || !ids.has(t.accountId)) continue
     spent += t.amount
     shared += t.amount - ownAmount(t)
@@ -80,11 +80,11 @@ const itemsIn = (accounts: Account[], txs: Transaction[]) => (type: TxType, cate
 }
 const bankIds = computed(() => new Set(bankAccounts.value.map((a) => a.id)))
 const creditIds = computed(() => new Set(creditAccounts.value.map((a) => a.id)))
-const bankItems = computed(() => itemsIn(bankAccounts.value, netTxs.value))
-const cardCategoryItems = computed(() => itemsIn(creditAccounts.value, cardTxs.value))
+const bankItems = computed(() => itemsIn(bankAccounts.value, ownTxs.value))
+const cardCategoryItems = computed(() => itemsIn(creditAccounts.value, ownTxs.value))
 const creditSplit = computed(() => splitOf(creditIds.value))
 // ช่วยออกที่ยังไม่ได้คืน ต้องออกเงินจ่ายบัตรแทนไปก่อน
-const advance = computed(() => sharedPending(inCycle(cardTxs.value, cycle.value), creditIds.value))
+const advance = computed(() => sharedPending(inCycle(ownTxs.value, cycle.value), creditIds.value))
 const totalCols = computed<CardCol[]>(() => [
   ...cardCols(creditSplit.value, credit.value.total.income, totalDebt.value, anyDue.value),
   ...(advance.value
@@ -95,7 +95,7 @@ const totalCols = computed<CardCol[]>(() => [
     : []),
 ])
 // รายจ่ายรวมนับบัตรทันทีที่รูด หมวดชำระบัตรจึงไม่อยู่ในแยกตามหมวด (กันนับซ้ำ)
-const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(cardTxs.value, cycle.value), creditIds.value)))
+const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(ownTxs.value, cycle.value), creditIds.value)))
 // ยอดเงินรวมไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว ณ สิ้นรอบ
 const reserve = computed(() => cardReserve(netTxs.value.filter((t) => t.date <= cycle.value.end), bankIds.value, creditIds.value))
 // เงินเหลือจากเดือนที่แล้ว แสดงแยกจากรายรับของรอบ (ที่โอนมาใช้รอบนี้ และที่อยู่ในบัญชีเดิม) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด

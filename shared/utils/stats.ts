@@ -389,7 +389,7 @@ export function carriedIn(accounts: Account[], txs: Transaction[], start: string
 }
 
 /**
- * ภาพรวมไม่นับเงินสด: ช่วยออกของรายการบนบัตรที่ได้คืนเป็นเงินสดจึงนับเป็นส่วนที่จ่ายเอง
+ * ภาพรวมไม่นับเงินสด: ช่วยออกของรายการในบัญชี/บัตร (cardIds) ที่ได้คืนเป็นเงินสดจึงนับเป็นส่วนที่จ่ายเอง
  * (เงินเข้าเงินสด ต้องโอนจากธนาคารไปจ่ายบัตรแทน)
  */
 export function ignoreCashShare(txs: Transaction[], cardIds: ReadonlySet<string>, cashIds: ReadonlySet<string>): Transaction[] {
@@ -532,6 +532,12 @@ export const restParts = (r: AccountRest): { label: string; value: number }[] =>
     { label: r.bill > 0 ? 'เหลือจากโอนมาจ่ายบิล' : 'จ่ายบิลรอบก่อน', value: r.bill },
   ].filter((x) => x.value)
 
+/** กระเป๋าใช้ประจำเดือน (กระเป๋าที่ตั้งย้ายเงินเหลือ): เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋านี้ */
+export function billPocket(account: Account): string | undefined {
+  const pockets = pocketsOf(account)
+  return (pockets.find((p) => p.sweepTo) ?? pockets.find((p) => p.main) ?? pockets[0])?.id
+}
+
 /**
  * เงินจากเดือนที่แล้วที่อยู่ในบัญชี แยกตามกระเป๋า (ก่อนย้ายอัตโนมัติ) ไม่มีกระเป๋าแยกตามที่มา
  * เงินเหลือจากโอนมาจ่ายบิลนับเป็นของกระเป๋าใช้ประจำเดือน (กระเป๋าที่ตั้งย้ายเงินเหลือ)
@@ -541,7 +547,7 @@ export function carryParts(account: Account, txs: Transaction[], c: Span, salary
   const mine = txs.filter((t) => involves(t, account.id))
   const spent = carrySpent(account, mine, c, salaryIds)
   const ended = mine.filter((t) => t.date < c.start)
-  const billTo = (pockets.find((p) => p.sweepTo) ?? pockets.find((p) => p.main) ?? pockets[0])?.id
+  const billTo = billPocket(account)
   const byPocket = pockets.map((p) => ({
     label: p.name,
     value: spent.reduce((s, x) => (resolvePocket(account, x.tx.pocket) === p.id ? s - x.amount : s), pocketBalance(account, ended, p.id)) + (p.id === billTo ? rest.bill : 0),

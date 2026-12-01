@@ -465,6 +465,10 @@ describe('ignoreCashShare (ภาพรวมไม่นับเงินส�
     expect(out[2]).toBe(bankTx)
   })
 
+  it('ใส่บัญชีธนาคารด้วย รายจ่ายจากบัญชีที่ได้คืนเป็นเงินสดนับเต็ม', () => {
+    expect(ignoreCashShare([bankTx], new Set(['a', 'c']), new Set(['cash'])).map(ownAmount)).toEqual([38_00])
+  })
+
   it('ยอดที่ยังไม่ได้คืน', () => {
     const wait = tx({ accountId: 'c', amount: 100_00, shared: 40_00 })
     expect(sharedPending([...out, wait], new Set(['c']))).toBe(40_00)

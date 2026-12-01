@@ -5,7 +5,7 @@ import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
 import { fundItemIds, fundStatementOf, withFundItems } from '#shared/utils/funding'
-import { isCardFund, isCardPay, isCash, isCredit, isSplitPocket, joinPockets, pocketsOf, resolvePocket, statementOfDate, toPocketParts, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
+import { cardReserve, isCardFund, isCardPay, isCash, isCredit, isSplitPocket, joinPockets, pocketsOf, resolvePocket, statementOfDate, toPocketParts, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
 import { bankById } from '#shared/utils/banks'
 
 // toAccountId: ปลายทางการโอนเริ่มต้น (เช่น กดชำระบัตรจากหน้าบัตรเครดิต)
@@ -25,9 +25,20 @@ const salaryId = state.accounts.find((a) => a.salary)?.id
 const type = ref<TxKind>(props.initial?.type ?? props.type ?? 'expense')
 const amount = ref(props.initial ? formatMoney(props.initial.amount).replace(/,/g, '') : '')
 const category = ref(props.initial?.category ?? CATEGORIES.expense[0]!.id)
+// ชำระบัตร: เริ่มจากบัญชีที่กันเงินไว้จ่ายบัตรมากที่สุด
+function reservedFor(cardId?: string): string | undefined {
+  const card = state.accounts.find((a) => a.id === cardId)
+  if (!card || !isCredit(card)) return
+  const cardIds = new Set(state.accounts.filter(isCredit).map((a) => a.id))
+  const list = state.accounts
+    .filter((a) => !isCredit(a))
+    .map((a) => ({ id: a.id, kept: cardReserve(netTxs.value, new Set([a.id]), cardIds) }))
+    .sort((a, b) => b.kept - a.kept)
+  return list[0]?.kept ? list[0].id : undefined
+}
 // โอน: เริ่มจากบัญชีรับเงินเดือน
 const accountId = ref(
-  props.initial?.accountId ?? props.accountId ?? (type.value === 'transfer' ? (salaryId ?? state.accounts.find((a) => !isCredit(a))?.id) : undefined) ?? state.accounts[0]?.id ?? '',
+  props.initial?.accountId ?? props.accountId ?? reservedFor(props.toAccountId) ?? (type.value === 'transfer' ? (salaryId ?? state.accounts.find((a) => !isCredit(a))?.id) : undefined) ?? state.accounts[0]?.id ?? '',
 )
 const toAccountId = ref(props.initial?.toAccountId ?? props.toAccountId ?? '')
 const pocket = ref(props.initial?.pocket ?? '')

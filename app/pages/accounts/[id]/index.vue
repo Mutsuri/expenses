@@ -167,7 +167,9 @@ const pocketRows = computed(() =>
     ? pockets.value.map((p) => {
         let income = 0
         let expense = 0
+        // ย้ายระหว่างกระเป๋าไม่นับเข้า/ออก (ไม่แสดงเป็นรายการ)
         for (const t of cycleTxs.value) {
+          if (isPocketMove(t)) continue
           const v = pocketAmount(t, account.value!, p.id)
           if (v > 0) income += v
           else expense -= v
@@ -265,8 +267,8 @@ function itemAmount(t: Transaction, category: string): number | undefined {
   if (category === TRANSFER_OUT && spentCarry.value.has(t.id)) return t.amount - spentCarry.value.get(t.id)!
   if (category === EXTRA_INCOME && refundExtra(t) > 0) return refundExtra(t)
 }
-// ย้ายเงินระหว่างกระเป๋าเป็นเงินในบัญชีเดียวกัน: ดูทุกกระเป๋าไม่ต้องแสดง เลือกกระเป๋าแล้วจึงเห็น (แก้ไข/ลบได้)
-const inPocket = (t: Transaction) => (!pocketFilter.value ? !isPocketMove(t) : !account.value || touchesPocket(t, account.value, pocketFilter.value))
+// ย้ายเงินระหว่างกระเป๋าเป็นเงินในบัญชีเดียวกัน ไม่แสดงเป็นรายการ (โอนระหว่างบัญชียังแสดง)
+const inPocket = (t: Transaction) => !isPocketMove(t) && (!pocketFilter.value || !account.value || touchesPocket(t, account.value, pocketFilter.value))
 const shownTxs = computed(() =>
   cycleTxs.value.filter((t) => inPocket(t) && (filterDir.value === 'all' || dirOf(t) === filterDir.value)),
 )

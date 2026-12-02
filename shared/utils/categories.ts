@@ -21,6 +21,7 @@ export const CATEGORIES: Record<TxType, Category[]> = {
     // แท็กซี่ รถเมล์ MRT BTS
     { id: 'transport', name: 'การเดินทาง', icon: '🚇' },
     { id: 'haircut', name: 'ตัดผม', icon: '💈' },
+    { id: 'medicine', name: 'ค่ายา', icon: '💊' },
     { id: 'family', name: 'ให้ครอบครัว', icon: '👪' },
     { id: 'other-exp', name: 'อื่น ๆ', icon: '📦' },
   ],

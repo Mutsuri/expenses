@@ -1,6 +1,9 @@
 // sync กับ Google Sheet: ส่งข้อมูลทั้งหมดในเครื่อง + รายการที่ลบไป แล้วรับข้อมูลรวมกลับมา
 // ใครแก้ทีหลัง (updatedAt มากกว่า) ชนะ
 
+/** ลิงก์เว็บแอป Apps Script ของแอป (ลิงก์อย่างเดียวเปิดอะไรไม่ได้ ต้องมีรหัสลับ) */
+export const SHEET_URL = 'https://script.google.com/macros/s/AKfycbxg1KNWBcoRkeAlVZ31iBwA3KUNbfH3OJ9ASH0P_qwnyuWfa1ID5MP0yIgSegBJdnE2/exec'
+
 import type { CycleSettings } from './cycle'
 import type { Account, Transaction } from './stats'
 

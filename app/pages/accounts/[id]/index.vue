@@ -6,7 +6,7 @@ import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
+import { accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isPocketMove, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
 const route = useRoute()
@@ -265,7 +265,8 @@ function itemAmount(t: Transaction, category: string): number | undefined {
   if (category === TRANSFER_OUT && spentCarry.value.has(t.id)) return t.amount - spentCarry.value.get(t.id)!
   if (category === EXTRA_INCOME && refundExtra(t) > 0) return refundExtra(t)
 }
-const inPocket = (t: Transaction) => !pocketFilter.value || !account.value || touchesPocket(t, account.value, pocketFilter.value)
+// ย้ายเงินระหว่างกระเป๋าเป็นเงินในบัญชีเดียวกัน: ดูทุกกระเป๋าไม่ต้องแสดง เลือกกระเป๋าแล้วจึงเห็น (แก้ไข/ลบได้)
+const inPocket = (t: Transaction) => (!pocketFilter.value ? !isPocketMove(t) : !account.value || touchesPocket(t, account.value, pocketFilter.value))
 const shownTxs = computed(() =>
   cycleTxs.value.filter((t) => inPocket(t) && (filterDir.value === 'all' || dirOf(t) === filterDir.value)),
 )

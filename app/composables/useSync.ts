@@ -1,6 +1,7 @@
 // sync กับ Google Sheet ผ่าน Apps Script
-// ลิงก์และรหัสลับเก็บในเครื่องนี้เท่านั้น แบบเข้ารหัสไปพร้อมข้อมูล (ไม่อยู่ในโค้ดบน GitHub)
-import { buildRequest, type SyncResponse } from '#shared/utils/sync'
+// ลิงก์เว็บแอปฝังไว้ในแอป (ลิงก์อย่างเดียวเปิดอะไรไม่ได้) รหัสลับใส่เองในแต่ละเครื่อง เก็บแบบเข้ารหัสไปพร้อมข้อมูล
+// เปลี่ยนไปใช้ชีตอื่นได้จากหน้าตั้งค่า
+import { buildRequest, SHEET_URL, type SyncResponse } from '#shared/utils/sync'
 
 interface SyncState {
   url: string
@@ -119,7 +120,7 @@ export function useSync() {
       return syncNow()
     },
     async configure(url: string, secret: string) {
-      sync.url = url.trim()
+      sync.url = url.trim() || SHEET_URL
       sync.secret = secret.trim()
       sync.status = configured() ? 'idle' : 'off'
       sync.error = ''

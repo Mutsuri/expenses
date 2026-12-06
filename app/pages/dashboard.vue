@@ -19,7 +19,7 @@ const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).
 
 const bankAccounts = computed(() => state.accounts.filter(inOverview))
 const creditAccounts = computed(() => state.accounts.filter(isCredit))
-const bank = computed(() => overview(bankAccounts.value, ownTxs.value, cycle.value, salaryIds.value, cover.value))
+const bank = computed(() => overview(bankAccounts.value, ownTxs.value, cycle.value, salaryIds.value, cover.value, state.accounts as Account[]))
 // ฝั่งบัตรไม่นับช่วยออกที่ได้คืนเป็นเงินสด
 const credit = computed(() => overview(creditAccounts.value, ownTxs.value, cycle.value, salaryIds.value))
 

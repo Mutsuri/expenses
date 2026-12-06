@@ -125,16 +125,16 @@ describe('overview ไม่รวมบัญชีเงินเดือน'
   ]
   const { rows, total } = overview([spend, save], txs, cycle, new Set(['s']))
 
-  it('โอนจากบัญชีเงินเดือนนับเป็นรายรับ โอนกันเองหรือโอนคืนบัญชีเงินเดือนไม่นับ รายการของบัญชีเงินเดือนไม่นับ', () => {
+  it('โอนจากบัญชีเงินเดือนนับเป็นรายรับ โอนคืนบัญชีเงินเดือนนับเป็นโอนออก โอนกันเองไม่นับ รายการของบัญชีเงินเดือนไม่นับ', () => {
     expect(rows.map((r) => r.account.id)).toEqual(['p', 'v'])
-    expect(total).toMatchObject({ income: 10_000_00, expense: 500_00, closing: 9_400_00 })
-    expect(total.byCategory.map((c) => `${c.type}:${c.category}`)).toEqual(['income:salary', 'expense:food'])
+    expect(total).toMatchObject({ income: 10_000_00, expense: 600_00, closing: 9_400_00 })
+    expect(total.byCategory.map((c) => `${c.type}:${c.category}`)).toEqual(['income:salary', 'expense:food', 'expense:transfer-out'])
   })
 
   it('แต่ละบัญชีนับเงินโอน แต่ยอดรวมตัดเงินที่โอนกันเองออก', () => {
     expect(rows.map((r) => [r.summary.income, r.summary.expense])).toEqual([[10_000_00, 2_500_00], [2_000_00, 100_00]])
     expect(rows.reduce((s, r) => s + r.summary.income, 0)).toBe(total.income + 2_000_00)
-    expect(rows.reduce((s, r) => s + r.summary.expense, 0)).toBe(total.expense + 2_000_00 + 100_00)
+    expect(rows.reduce((s, r) => s + r.summary.expense, 0)).toBe(total.expense + 2_000_00)
   })
 })
 
@@ -154,9 +154,9 @@ describe('groupCategoryOf', () => {
     expect(groupCategoryOf(tx({ accountId: 's', type: 'expense', category: 'food' }), ids, salaryIds)).toBeNull()
     expect(groupCategoryOf(tx({ accountId: 's', toAccountId: 'p', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'income', category: 'salary' })
     expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'v', type: 'transfer' }), ids, salaryIds)).toBeNull()
-    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'cash', type: 'transfer' }), ids, salaryIds)).toBeNull()
-    expect(groupCategoryOf(tx({ accountId: 'cash', toAccountId: 'p', type: 'transfer' }), ids, salaryIds)).toBeNull()
-    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 's', type: 'transfer' }), ids, salaryIds)).toBeNull()
+    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 'cash', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'expense', category: 'transfer-out' })
+    expect(groupCategoryOf(tx({ accountId: 'cash', toAccountId: 'p', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'income', category: 'transfer-in' })
+    expect(groupCategoryOf(tx({ accountId: 'p', toAccountId: 's', type: 'transfer' }), ids, salaryIds)).toEqual({ type: 'expense', category: 'transfer-out' })
   })
 })
 

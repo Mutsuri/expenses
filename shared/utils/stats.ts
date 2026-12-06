@@ -637,7 +637,34 @@ export function groupCategoryOf(
   if (isCardPay(t)) return fromIn && !ids.has(t.toAccountId ?? '') ? { type: 'expense', category: CARD_PAY } : null
   if (t.type !== 'transfer') return fromIn && !isReimburse(t) ? { type: t.type, category: t.category } : null
   const toIn = !!t.toAccountId && ids.has(t.toAccountId)
-  return toIn && !fromIn && salaryIds.has(t.accountId) ? { type: 'income', category: 'salary' } : null
+  if (fromIn === toIn) return null
+  // เงินเข้า-ออกกลุ่ม (เช่น ถอนเป็นเงินสด โอนคืนบัญชีเงินเดือน) นับเป็นรับ/จ่าย ยอดรวมจึงตรงกับเงินในบัญชี
+  if (toIn) return { type: 'income', category: salaryIds.has(t.accountId) ? 'salary' : TRANSFER_IN }
+  return { type: 'expense', category: TRANSFER_OUT }
+}
+
+/**
+ * ส่วนของเงินเหลือเดือนที่แล้วที่ข้ามกลุ่ม (ภาพรวมนับไว้ในจากเดือนที่แล้วแล้ว ไม่ใช่รับ/จ่ายของรอบ)
+ * out = บัญชีในกลุ่มโอนเงินเดือนที่แล้วออกไปนอกกลุ่ม, in = บัญชีนอกกลุ่มโอนเงินเดือนที่แล้วเข้ามา
+ */
+export function groupCarryCross(group: readonly Account[], all: readonly Account[], txs: Transaction[], c: Span, salaryIds: ReadonlySet<string>): { out: number; in: number } {
+  const ids = new Set(group.map((a) => a.id))
+  const sum = (list: { tx: Transaction; amount: number }[], keep: (t: Transaction) => boolean) => list.reduce((s, x) => (keep(x.tx) ? s + x.amount : s), 0)
+  return {
+    out: group.reduce((s, a) => s + sum(carrySpent(a, txs, c, salaryIds), (t) => !ids.has(t.toAccountId ?? '')), 0),
+    in: all.filter((a) => !ids.has(a.id)).reduce((s, a) => s + sum(carrySpent(a, txs, c, salaryIds), (t) => ids.has(t.toAccountId ?? '')), 0),
+  }
+}
+
+/** หักส่วนที่เป็นเงินเดือนที่แล้วออกจากรับ/จ่ายของกลุ่ม */
+export function withoutCarryCross(s: CycleSummary, cross: { out: number; in: number }): CycleSummary {
+  if (!cross.out && !cross.in) return s
+  const byCategory = s.byCategory
+    .map((k) => (k.category === TRANSFER_OUT && k.type === 'expense' ? { ...k, amount: k.amount - cross.out } : k.category === TRANSFER_IN && k.type === 'income' ? { ...k, amount: k.amount - cross.in } : k))
+    .filter((k) => k.amount)
+  const income = s.income - cross.in
+  const expense = s.expense - cross.out
+  return { ...s, income, expense, net: income - expense, byCategory }
 }
 
 /** สรุปรวมของกลุ่มบัญชี นับหมวดตาม groupCategoryOf */
@@ -687,6 +714,8 @@ export function overview(
   c: Cycle,
   salaryIds: ReadonlySet<string> = new Set(),
   cover: Cover = cardPayCover(txs),
+  /** บัญชีทั้งหมด: ใส่เมื่อจะหักเงินเดือนที่แล้วที่ข้ามกลุ่มออกจากรับ/จ่ายรวม */
+  all?: readonly Account[],
 ): { rows: AccountOverview[]; total: CycleSummary } {
   const cycleTxs = inCycle(txs, c)
   const rows = accounts.map((account) => {
@@ -695,5 +724,6 @@ export function overview(
   })
   const totalClosing = rows.reduce((s, r) => s + r.summary.closing, 0)
   const ids = new Set(accounts.map((a) => a.id))
-  return { rows, total: summarizeGroup(cycleTxs, totalClosing, ids, salaryIds, cover) }
+  const total = summarizeGroup(cycleTxs, totalClosing, ids, salaryIds, cover)
+  return { rows, total: all ? withoutCarryCross(total, groupCarryCross(accounts, all, txs, c, salaryIds)) : total }
 }

@@ -4,7 +4,7 @@ import { cycleOf, daysBetween, shiftCycle } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardReserve, inCycle, inOverview, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, type Account } from '#shared/utils/stats'
+import { accountRest, accountSummary, balanceOf, cardOwnSpend, cardReserve, inCycle, inOverview, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, summarizeGroup, totalSpend, withoutCarryCross, groupCarryCross, type Account } from '#shared/utils/stats'
 
 const { state, netTxs, ownTxs, cover, hasSalary, cycleSettings, today } = useStore()
 const { displayName } = useAuth()
@@ -47,7 +47,10 @@ const { hidden: salaryHidden } = useHideSalary()
 // ภาพรวมรอบนี้ ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เหมือนหน้าภาพรวม)
 const others = computed(() => accounts.value.filter(inOverview))
 const total = computed(() =>
-  summarizeGroup(inCycle(ownTxs.value, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
+  withoutCarryCross(
+    summarizeGroup(inCycle(ownTxs.value, cycle.value), 0, new Set(others.value.map((a) => a.id)), salaryIds.value, cover.value),
+    groupCarryCross(others.value as Account[], state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value),
+  ),
 )
 const totalBalance = computed(() => others.value.reduce((s, a) => s + a.balance, 0))
 // รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด ส่วนยอดบัตร (หัก CashBack แล้ว) แยกไว้อีกบรรทัด

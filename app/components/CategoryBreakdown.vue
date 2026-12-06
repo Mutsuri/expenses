@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById, type TxType } from '#shared/utils/categories'
 import { formatDay, formatMoney } from '#shared/utils/format'
-import { groupAmountOf, ownAmount, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { groupAmountOf, isSplitPocket, ownAmount, pocketsOf, resolvePocket, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const props = defineProps<{
   summary: CycleSummary
@@ -39,10 +39,18 @@ const accountName = (id?: string) => {
   const a = state.accounts.find((x) => x.id === id)
   return a ? a.name || bankById(a.bankId).name : ''
 }
+// ชื่อบัญชีพร้อมกระเป๋า (บัญชีที่แยกกระเป๋า) เช่น กสิกรไทย · ประจำเดือน
+function placeName(id?: string, pocket?: string) {
+  const a = state.accounts.find((x) => x.id === id)
+  const list = a ? pocketsOf(a) : []
+  if (!list.length || isSplitPocket(pocket)) return accountName(id)
+  const p = list.find((x) => x.id === resolvePocket(a!, pocket))
+  return p ? `${accountName(id)} · ${p.name}` : accountName(id)
+}
 const NuxtLink = resolveComponent('NuxtLink')
 // บรรทัดล่างของรายการ: หน้าบัญชีบอกเฉพาะอีกฝั่ง
 function peerText(t: Transaction): string {
-  if (!props.accountId) return accountName(t.accountId) + (t.toAccountId ? ` → ${accountName(t.toAccountId)}` : '')
+  if (!props.accountId) return placeName(t.accountId, t.pocket) + (t.toAccountId ? ` → ${placeName(t.toAccountId, t.toPocket)}` : '')
   if (t.accountId !== props.accountId) return `จาก ${accountName(t.accountId)}`
   return t.toAccountId && t.toAccountId !== t.accountId ? `ไป ${accountName(t.toAccountId)}` : ''
 }

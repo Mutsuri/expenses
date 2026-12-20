@@ -4,9 +4,9 @@ import { accountCycles, type CycleRow } from '#shared/utils/history'
 import { cycleOf, shiftCycle, todayISO, type Cycle } from '#shared/utils/cycle'
 import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
-import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
+import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, SAVINGS, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
-import { accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isPocketMove, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
+import { isCardPayer, accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isPocketMove, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
 const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
 const route = useRoute()
@@ -81,7 +81,7 @@ const shownStats = computed<StatRow[]>(() => {
     const sentTo = pockets.value.find((x) => x.id === autos.find((t) => t.date === next && t.pocket === pocketId)?.toPocket)?.name
     const got = autos.reduce((v, t) => (t.date === start && t.toPocket === pocketId ? v + t.amount : v), 0)
     const moved = carrySpent(a, txs.value, h.cycle, salaryIds.value).reduce((v, x) => (!pocketId || resolvePocket(a, x.tx.pocket) === pocketId ? v + x.amount : v), 0)
-    const diff = summary.closing - (opening + summary.income - summary.expense - moved)
+    const diff = summary.closing - (opening + summary.income - summary.expense - moved - summary.savings)
     // ออกแทนคนอื่น (ไม่ได้คืนเข้าบัญชีนี้) นับเป็นจ่าย ให้แถวลงตัว
     if (diff < 0) summary = { ...summary, expense: summary.expense - diff }
     return {
@@ -89,7 +89,7 @@ const shownStats = computed<StatRow[]>(() => {
       notes: {
         opening: got ? `รวมย้ายมา ${formatMoney(got)}` : '',
         income: diff > 0 ? `ได้คืน ${formatMoney(diff)}` : '',
-        expense: moved ? `โอนไปใช้ต่อ ${formatMoney(moved)}` : '',
+        expense: [moved ? `โอนไปใช้ต่อ ${formatMoney(moved)}` : '', summary.savings ? `ซื้อของ (เงินเดิม) ${formatMoney(summary.savings)}` : ''].filter(Boolean).join(' · '),
         closing: sentTo ? `→ ย้ายไป${sentTo}` : '',
       },
     }
@@ -149,6 +149,7 @@ const incomeParts = computed(() => {
   const from = !pocketFilter.value ? carryFrom.value : moved ? [{ label: 'เหลือเดิมในกระเป๋า', value: last + had - moved }, ...pocketMoved.value].filter((x) => x.value) : []
   const parts: { label: string; value: number; from?: { label: string; value: number }[] }[] = [
     { label: 'เงินเดือน', value: of('salary') },
+    { label: 'เงินเดิมไว้ซื้อของ', value: of(SAVINGS) },
     { label: 'จากเดือนที่แล้ว', value: last + had, from },
     { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
     { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
@@ -239,7 +240,10 @@ const categoryGroups = computed(() =>
         if (s.cardPay) byCategory.push({ type: 'income', category: CARD_PAY, amount: s.cardPay })
         byCategory.sort((a, b) => b.amount - a.amount)
       }
-      return { ...g, summary: { ...s, byCategory }, total: byCategory.reduce((sum, c) => sum + c.amount, 0) }
+      // ซื้อของที่หักจากเงินเดิม: แสดงให้ครบ แต่ไม่รวมในยอดจ่าย
+      const total = byCategory.reduce((sum, c) => sum + c.amount, 0)
+      if (g.type === 'expense' && s.savings) byCategory = [...byCategory, { type: 'expense', category: SAVINGS, amount: s.savings }]
+      return { ...g, summary: { ...s, byCategory }, total }
     })
     .filter((g) => g.summary.byCategory.length),
 )
@@ -315,7 +319,7 @@ function pickCycle(key: string) {
       <div>
         <TopBar :title="account.name" back="/" />
         <!-- บรรทัดล่างตัวเล็ก (ป้ายเงินเดือน/ใช้ไปรอบนี้) ดูชิดขอบล่าง: เว้นล่างเพิ่มให้ดูเท่ากับด้านบน -->
-        <section class="card flex items-center gap-3.5" :class="{ 'pb-5': account.salary || credit }">
+        <section class="card flex items-center gap-3.5" :class="{ 'pb-5': account.salary || credit || isCardPayer(account as Account) }">
           <BankLogo :bank-id="account.bankId" :size="52" />
           <div class="min-w-0 flex-1">
             <div class="text-[13px] leading-4 text-muted">{{ bank.name }}<template v-if="account.last4"> · •••{{ account.last4 }}</template></div>
@@ -331,6 +335,7 @@ function pickCycle(key: string) {
               <EyeToggle v-if="account.salary" />
             </div>
             <div v-if="account.salary" class="mt-0.5 text-xs font-semibold text-accent">💼 บัญชีรับเงินเดือน</div>
+            <div v-else-if="isCardPayer(account as Account)" class="mt-0.5 text-xs font-semibold text-accent">💳 บัญชีจ่ายบัตรเครดิต</div>
           </div>
           <NuxtLink :to="`/accounts/${id}/edit`" class="-mr-1 self-start p-1 text-sm font-semibold text-accent">แก้ไข</NuxtLink>
         </section>
@@ -348,6 +353,9 @@ function pickCycle(key: string) {
         </section>
         <!-- บิลสรุปวันที่ 25 จ่ายได้ตั้งแต่วันที่ 26 จนกว่าจะชำระครบ -->
         <NuxtLink v-if="bill?.due" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
+
+        <!-- บัญชีจ่ายบัตร: เงินพอไหม / หน้าบัตร: เฉพาะเมื่อต้องโอนเพิ่ม -->
+        <CardTopUp v-if="credit || isCardPayer(account as Account)" :always="!credit" />
 
         <div class="mt-4 mb-3 grid grid-cols-2 rounded-[14px] bg-card-2 p-1">
           <button

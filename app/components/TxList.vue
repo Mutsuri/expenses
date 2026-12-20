@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney, formatWeekday } from '#shared/utils/format'
-import { groupByDay, isCardFund, isCardPay, isCash, isPocketMove, isSplitPocket, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, toPocketParts, type Account, type Transaction } from '#shared/utils/stats'
+import { groupByDay, isCardFund, isCardPay, isCash, isFromSavings, isPocketMove, isSplitPocket, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, toPocketParts, type Account, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
 const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
@@ -57,6 +57,10 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
     // ชำระบัตรเครดิต: รายจ่ายของบัญชีที่จ่าย, ฝั่งบัตรไม่ใช่รายรับ (สีกลาง)
     if (isCardPay(t)) {
       return { icon: '💳', title: t.note || (out ? `ชำระบัตร ${peer}` : `รับชำระจาก ${peer}`), sub: out ? 'ชำระบัตร ·' : 'รับชำระ · จาก', peer, color: out ? 'text-expense' : '' }
+    }
+    // โอนจากบัญชีเงินเดือนไปซื้อของ หักจากเงินเดิม
+    if (isFromSavings(t) && state.accounts.find((a) => a.id === t.accountId)?.salary) {
+      return { icon: '🏷️', title: t.note || 'ซื้อของ', sub: out ? 'ซื้อของ (หักเงินเดิม) · ไป' : 'เงินเดิมไว้ซื้อของ · จาก', peer, color: out ? 'text-accent' : 'text-income' }
     }
     // รับโอนจากบัญชีรับเงินเดือน = เงินเดือน
     if (!out && state.accounts.find((a) => a.id === t.accountId)?.salary) {

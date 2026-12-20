@@ -35,6 +35,10 @@ const hasLast = computed(() => props.incomeParts.some((p) => p.label === 'จา
       <span class="font-semibold text-share">🤝 ได้คืนจากคนช่วยออก (ไม่นับเป็นรายรับ)</span>
       <b class="text-share"><CountUp :value="row.summary.refunded" /></b>
     </div>
+    <div v-if="row.summary.savings" class="col-span-2 flex justify-between rounded-[14px] bg-card-2 px-3 py-2 text-sm">
+      <span class="font-semibold text-accent">🏷️ ซื้อของ หักจากเงินเดิม (ไม่นับเป็นรายจ่าย)</span>
+      <b class="tabular-nums text-accent"><CountUp :value="row.summary.savings" /></b>
+    </div>
     <!-- ชำระบัตรเครดิตไม่อยู่ในรายรับ/รายจ่าย แยกไว้บรรทัดล่าง -->
     <div v-if="credit && row.summary.cardPay" class="col-span-2 flex justify-between px-1 text-sm">
       <span class="text-muted">💳 ชำระบัตรแล้ว</span>

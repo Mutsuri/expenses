@@ -2,7 +2,7 @@
 import { BANKS, bankById } from '#shared/utils/banks'
 import { todayISO } from '#shared/utils/cycle'
 import { formatMoney, parseMoney } from '#shared/utils/format'
-import { isCredit, type Account, type Pocket } from '#shared/utils/stats'
+import { isCardPayer, isCash, isCredit, pocketsOf, withCardPayer, type Account, type Pocket } from '#shared/utils/stats'
 
 const props = defineProps<{ initial?: Account }>()
 const emit = defineEmits<{ save: [value: Omit<Account, 'id' | 'createdAt' | 'updatedAt'>] }>()
@@ -19,9 +19,14 @@ const error = ref('')
 // บัตรเครดิตไม่มียอดเงินตั้งต้น และเป็นบัญชีรับเงินเดือนไม่ได้
 const credit = computed(() => isCredit({ bankId: bankId.value }))
 
+// บัญชีจ่ายบัตร: บัญชีธนาคารที่ไม่ใช่บัญชีรับเงินเดือน
+const cardPayer = ref(!!props.initial && isCardPayer(props.initial))
+const canCardPayer = computed(() => !!bankId.value && !credit.value && !isCash({ bankId: bankId.value }) && !salary.value)
+const currentPayer = computed(() => (state.accounts as Account[]).find((a) => isCardPayer(a) && a.id !== props.initial?.id))
+
 const pocketId = () => crypto.randomUUID().slice(0, 8)
 const pockets = ref<Pocket[]>(
-  (props.initial?.pockets ?? []).map((p, i, all) => ({ ...p, main: p.main || (i === 0 && !all.some((x) => x.main)) || undefined })),
+  pocketsOf(props.initial).map((p, i, all) => ({ ...p, main: p.main || (i === 0 && !all.some((x) => x.main)) || undefined })),
 )
 function movePocket(i: number, by: number) {
   const list = [...pockets.value]
@@ -71,7 +76,7 @@ function submit() {
     last4: last4.value.replace(/\D/g, '').slice(-4),
     openingBalance: amount,
     salary: salary.value && !credit.value,
-    pockets: list,
+    pockets: withCardPayer(list, cardPayer.value && canCardPayer.value),
   })
 }
 </script>
@@ -117,6 +122,17 @@ function submit() {
         <div class="mt-0.5 text-[13px] text-muted">
           ใช้รับเงินเดือน แล้วโอนไปบัญชีอื่นเพื่อใช้จ่าย
           <template v-if="salary && currentSalary"><br>จะเปลี่ยนจาก "{{ currentSalary.name }}" มาเป็นบัญชีนี้</template>
+        </div>
+      </div>
+    </label>
+
+    <label v-if="canCardPayer" class="card mt-2.5 flex cursor-pointer items-start gap-3">
+      <input v-model="cardPayer" type="checkbox" class="mt-0.5 size-[22px] flex-none accent-accent">
+      <div>
+        <b>💳 บัญชีจ่ายบัตรเครดิต</b>
+        <div class="mt-0.5 text-[13px] text-muted">
+          พักเงินไว้จ่ายบัตร แอปจะบอกว่าต้องโอนเข้าอีกเท่าไร และเลือกบัญชีนี้ให้ตอนชำระบัตร
+          <template v-if="cardPayer && currentPayer"><br>จะเปลี่ยนจาก "{{ currentPayer.name }}" มาเป็นบัญชีนี้</template>
         </div>
       </div>
     </label>

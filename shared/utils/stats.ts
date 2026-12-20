@@ -1,4 +1,4 @@
-import { CARD_FUND, CARD_PAY, REIMBURSE, TRANSFER_IN, TRANSFER_OUT, type TxType } from './categories'
+import { CARD_FUND, CARD_PAY, REIMBURSE, SAVINGS, TRANSFER_IN, TRANSFER_OUT, type TxType } from './categories'
 import type { Cycle } from './cycle'
 
 export interface Account {
@@ -24,6 +24,8 @@ export interface Pocket {
   /** ขึ้นรอบใหม่ ย้ายเงินที่เหลือไปกระเป๋านี้อัตโนมัติ ตั้งแต่รอบที่เริ่มหลัง sweepSince */
   sweepTo?: string
   sweepSince?: string
+  /** บัญชีนี้เป็นบัญชีจ่ายบัตร (เก็บที่กระเป๋าหลัก จึงไม่ต้องเพิ่มคอลัมน์ในชีต) ดู withCardPayer */
+  forCards?: boolean
 }
 
 /** โอนระหว่างบัญชีของตัวเอง ไม่นับเป็นรายรับหรือรายจ่าย */
@@ -42,6 +44,7 @@ export interface Transaction {
   date: string
   note: string
   shared?: number
+  /** เงินคืนของรายจ่าย หรือรายรับที่เอาไปจ่ายของบนบัตร (ก้อนเดียวเท่ายอดรายรับ ระบุ forItem) */
   refunds?: Refund[]
   /** CashBack ที่หักออกจาก amount แล้ว: มีเฉพาะรายการที่ผ่าน netCashback ใช้แสดงผล ไม่บันทึก */
   cashback?: number
@@ -65,6 +68,21 @@ export interface Refund {
 }
 
 export const pocketsOf = (a?: Pick<Account, 'pockets'>): Pocket[] => (a?.pockets && a.pockets.length >= 2 ? a.pockets : [])
+
+/** บัญชีพักเงินไว้จ่ายบัตรเครดิต (มีได้บัญชีเดียว) */
+export const isCardPayer = (a: Account): boolean => inOverview(a) && !!a.pockets?.some((p) => p.forCards)
+
+/** ตั้งหรือเลิกเป็นบัญชีจ่ายบัตร: บัญชีที่ไม่แยกกระเป๋าเก็บเป็นกระเป๋าเดียวที่ซ่อนอยู่ (pocketsOf ไม่นับ) */
+export function withCardPayer(pockets: readonly Pocket[] | undefined, on: boolean): Pocket[] | undefined {
+  const list = (pockets ?? []).map((p) => {
+    const { forCards: _, ...rest } = p
+    return rest as Pocket
+  })
+  if (list.length < 2) return on ? [{ id: 'main', name: '', main: true, forCards: true }] : undefined
+  if (!on) return list
+  const main = Math.max(0, list.findIndex((p) => p.main))
+  return list.map((p, i) => (i === main ? { ...p, forCards: true } : p))
+}
 
 export function resolvePocket(account: Pick<Account, 'pockets'>, pocket?: string): string {
   const list = pocketsOf(account)
@@ -194,6 +212,8 @@ export interface CycleSummary {
   /** เงินเข้า − ออกที่ไม่นับเป็นรายรับ/รายจ่าย (ช่วยออก/ได้คืน) แต่ทำให้ยอดคงเหลือเปลี่ยน */
   moved: number
   refunded: number
+  /** โอนจากบัญชีเงินเดือนไปซื้อของ หักจากเงินเดิม (ไม่อยู่ในรายจ่าย แต่อยู่ใน moved) */
+  savings: number
   byCategory: { type: TxType; category: string; amount: number }[]
 }
 
@@ -202,6 +222,10 @@ export const isCardPay = (t: Pick<Transaction, 'type' | 'category'>) => t.type =
 
 /** โอนระหว่างบัญชีเพื่อเอาไปจ่ายบัตร (นับรอบเดียวกับบิล) */
 export const isCardFund = (t: Pick<Transaction, 'type' | 'category'>) => t.type === 'transfer' && t.category.startsWith(CARD_FUND)
+
+/** โอนไปซื้อของโดยหักจากเงินเดิม (มีผลเฉพาะบัญชีเงินเดือนที่โอนออก) */
+export const isFromSavings = (t: Pick<Transaction, 'type' | 'category'>) =>
+  t.type === 'transfer' && !!t.category.split('#')[1]?.split(',').includes(SAVINGS)
 
 /**
  * วันที่ใช้จัดรายการเข้ารอบ: ชำระบัตร (และเงินที่โอนมาจ่ายบัตร)นับเป็นวันที่ 10 ของเดือนที่สรุปยอด (กลางรอบบัตร 26–25)
@@ -266,6 +290,7 @@ export function summarize(
   let cardPay = 0
   let moved = 0
   let refunded = 0
+  let savings = 0
   const cats = new Map<string, { type: TxType; category: string; amount: number }>()
   const addCat = (type: TxType, category: string, amount: number) => {
     if (!amount) return
@@ -288,9 +313,12 @@ export function summarize(
         addCat('expense', CARD_PAY, t.amount - covered)
         continue
       }
-      if (t.toAccountId === accountId && salaryIds.has(t.accountId)) {
+      if (t.accountId === accountId && salaryIds.has(accountId) && isFromSavings(t)) {
+        savings += t.amount
+        moved -= t.amount
+      } else if (t.toAccountId === accountId && salaryIds.has(t.accountId)) {
         income += t.amount
-        addCat('income', 'salary', t.amount)
+        addCat('income', isFromSavings(t) ? SAVINGS : 'salary', t.amount)
       } else if (isCardFund(t) && t.accountId === accountId) {
         // โอนไปจ่ายบัตร: มองจากบัญชีนี้คือเงินที่จ่ายออกไปแล้ว (ภาพรวมไม่นับ เพราะนับตอนรูดบัตรแล้ว)
         expense += t.amount
@@ -339,7 +367,7 @@ export function summarize(
     addCat(t.type, t.category, own)
   }
   const byCategory = [...cats.values()].sort((a, b) => b.amount - a.amount)
-  return { income, expense, net: income - expense, closing, byCategory, cardPay, moved, refunded }
+  return { income, expense, net: income - expense, closing, byCategory, cardPay, moved, refunded, savings }
 }
 
 export const isCash = (a: Pick<Account, 'bankId'>) => a.bankId === 'cash'
@@ -416,11 +444,19 @@ export function sharedPending(txs: Transaction[], cardIds: ReadonlySet<string>):
   }, 0)
 }
 
+export interface Earmarks {
+  /** รายรับที่เอาไปจ่ายของบนบัตร: บิลไหน เท่าไร */
+  income: ReadonlyMap<string, { statement: string; amount: number }>
+  /** โอนไปจ่ายบัตร: ส่วนที่เป็นเงินที่กันไว้ในบัญชีต้นทางอยู่แล้ว */
+  relayed: ReadonlyMap<string, number>
+}
+
 /**
  * เงินในบัญชีภาพรวมที่กันไว้จ่ายบัตรแล้ว: โอนที่ติ๊ก "โอนไปจ่ายบัตรเครดิต" + ช่วยออกของรายการบนบัตรที่คืนเข้าบัญชี (ที่ติ๊กไว้จ่ายบัตร) − ที่จ่ายบิลไปแล้ว
  * คิดทีละบิล ไม่เกินยอดที่บิลนั้นยังค้าง (โอนเผื่อไว้เกินบิล ส่วนเกินเป็นเงินใช้ได้ตามปกติ)
+ * earmarks = รายรับที่เอาไปจ่ายของบนบัตร และโอนที่ย้ายเงินที่กันไว้แล้วไปบัญชีอื่น (จาก cardFunding)
  */
-export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardIds: ReadonlySet<string>): number {
+export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardIds: ReadonlySet<string>, earmarks?: Earmarks): number {
   const bills = new Map<string, { kept: number; due: number }>()
   const bill = (key: string) => {
     const b = bills.get(key) ?? { kept: 0, due: 0 }
@@ -429,7 +465,10 @@ export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardId
   }
   for (const t of txs) {
     if (isCardFund(t)) {
-      if (ids.has(t.toAccountId ?? '')) bill(`${txDate(t).slice(0, 8)}25`).kept += t.amount
+      const b = bill(`${txDate(t).slice(0, 8)}25`)
+      if (ids.has(t.toAccountId ?? '')) b.kept += t.amount
+      // เงินที่กันไว้ในบัญชีต้นทางอยู่แล้ว ย้ายที่เฉย ๆ ไม่ใช่กันเพิ่ม
+      if (ids.has(t.accountId)) b.kept -= earmarks?.relayed.get(t.id) ?? 0
     } else if (isCardPay(t)) {
       const b = bill(`${txDate(t).slice(0, 8)}25`)
       b.due -= t.amount
@@ -439,6 +478,9 @@ export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardId
       b.due += t.type === 'expense' ? t.amount : -t.amount
       const kept = cardRefunds(t)
       b.kept += refundIn(kept, ids) - refundExtraIn(kept, ids)
+    } else if (ids.has(t.accountId)) {
+      const e = earmarks?.income.get(t.id)
+      if (e) bill(e.statement).kept += e.amount
     }
   }
   return [...bills.values()].reduce((sum, b) => sum + Math.max(0, Math.min(b.kept, b.due)), 0)
@@ -584,7 +626,8 @@ export function accountCategoryOf(t: Transaction, accountId: string, salaryIds: 
   if (t.type !== 'transfer') return out && !isReimburse(t) ? { type: t.type, category: t.category } : null
   if (isPocketMove(t) || (!out && t.toAccountId !== accountId)) return null
   if (isCardPay(t)) return out ? { type: 'expense', category: CARD_PAY } : null
-  if (!out && salaryIds.has(t.accountId)) return { type: 'income', category: 'salary' }
+  if (out && salaryIds.has(accountId) && isFromSavings(t)) return { type: 'expense', category: SAVINGS }
+  if (!out && salaryIds.has(t.accountId)) return { type: 'income', category: isFromSavings(t) ? SAVINGS : 'salary' }
   if (isCardFund(t)) return { type: out ? 'expense' : 'income', category: CARD_FUND }
   return out ? { type: 'expense', category: TRANSFER_OUT } : { type: 'income', category: TRANSFER_IN }
 }
@@ -625,7 +668,7 @@ export const inOverview = (a: Account) => !a.salary && a.bankId !== 'cash' && !i
 
 /**
  * หมวดของรายการเมื่อมองทั้งกลุ่มบัญชี (null = ไม่นับ): โอนระหว่างบัญชีของตัวเองไม่นับ ไม่ว่าจะอยู่ในกลุ่มหรือไม่
- * ยกเว้นรับโอนจากบัญชีรับเงินเดือน = รายรับหมวด 'salary' (เหมือนมุมของแต่ละบัญชีใน summarize)
+ * ยกเว้นรับโอนจากบัญชีรับเงินเดือน = รายรับหมวด 'salary' หรือ 'savings' ถ้าเป็นเงินเดิมไว้ซื้อของ (เหมือนมุมของแต่ละบัญชีใน summarize)
  */
 export function groupCategoryOf(
   t: Transaction,
@@ -639,7 +682,7 @@ export function groupCategoryOf(
   const toIn = !!t.toAccountId && ids.has(t.toAccountId)
   if (fromIn === toIn) return null
   // เงินเข้า-ออกกลุ่ม (เช่น ถอนเป็นเงินสด โอนคืนบัญชีเงินเดือน) นับเป็นรับ/จ่าย ยอดรวมจึงตรงกับเงินในบัญชี
-  if (toIn) return { type: 'income', category: salaryIds.has(t.accountId) ? 'salary' : TRANSFER_IN }
+  if (toIn) return { type: 'income', category: !salaryIds.has(t.accountId) ? TRANSFER_IN : isFromSavings(t) ? SAVINGS : 'salary' }
   return { type: 'expense', category: TRANSFER_OUT }
 }
 
@@ -701,7 +744,7 @@ export function summarizeGroup(
     cats.set(key, row)
   }
   const byCategory = [...cats.values()].sort((a, b) => b.amount - a.amount)
-  return { income, expense, net: income - expense, closing, byCategory, cardPay: 0, moved: 0, refunded }
+  return { income, expense, net: income - expense, closing, byCategory, cardPay: 0, moved: 0, refunded, savings: 0 }
 }
 
 /**

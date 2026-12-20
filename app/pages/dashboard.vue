@@ -1,174 +1,143 @@
 <script setup lang="ts">
-// ภาพรวมในรอบที่เลือก สรุปบัญชีและบัตรเครดิตไว้หน้าเดียว
-// บัญชี: ไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับหมวดเงินเดือน)
-// บัตรเครดิต: ยอดใช้ไปและ CashBack ของบัตรทุกใบ ส่วนที่จ่ายเองนับในรายจ่ายรวมด้วย
+// ภาพรวมของรอบ เรียงตามคำถาม: เหลือใช้ได้จริงเท่าไร → มาจากไหน ไปไหน → เงินจ่ายบัตรพร้อมไหม → เงินอยู่ที่ไหน → หมดไปกับอะไร
+// ทุกยอดลงตัวกัน: เงินเข้า − เงินออก = เงินในบัญชี − ที่ต้องจ่ายบัตร = เหลือใช้ได้จริง (ดู shared/utils/money.ts)
 import { bankById } from '#shared/utils/banks'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
 import { cycleOf, shiftCycle, todayISO } from '#shared/utils/cycle'
-import { formatDay } from '#shared/utils/format'
+import { formatDay, formatMoney } from '#shared/utils/format'
 import { CARD_PAY, CARRY, categoryById, type TxType } from '#shared/utils/categories'
 import { activePlans } from '#shared/utils/installment'
-import { accountRest, cardDebt, cardOwnSpend, cardReserve, carryParts, carrySources, carryTransfers, groupCategoryOf, inCycle, inOverview, isCredit, overview, ownAmount, pocketsOf, sharedPending, totalSpend, unpaidBefore, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { balanceOf, cardReserve, carryParts, groupCategoryOf, inCycle, ownAmount, pocketBalance, pocketsOf, type Account, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
-const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
+const { state, netTxs, ownTxs, cover, cycleSettings, funding } = useStore()
 
-const cycleKey = ref(cycleOf(todayISO(), cycleSettings.value).key)
+const currentKey = cycleOf(todayISO(), cycleSettings.value).key
+const cycleKey = ref(currentKey)
 const cycle = computed(() => shiftCycle(cycleKey.value, 0, cycleSettings.value))
-const salaryIds = computed(() => new Set(state.accounts.filter((a) => a.salary).map((a) => a.id)))
+const isCurrent = computed(() => cycleKey.value === currentKey)
+const { salaryIds, banks, cards, bankIds, cardIds, bank, credit, spend, carried, rests, unpaid, past, money, flow } = useOverview(cycle)
 
-const bankAccounts = computed(() => state.accounts.filter(inOverview))
-const creditAccounts = computed(() => state.accounts.filter(isCredit))
-const bank = computed(() => overview(bankAccounts.value, ownTxs.value, cycle.value, salaryIds.value, cover.value, state.accounts as Account[]))
-// ฝั่งบัตรไม่นับช่วยออกที่ได้คืนเป็นเงินสด
-const credit = computed(() => overview(creditAccounts.value, ownTxs.value, cycle.value, salaryIds.value))
+const accountName = (id?: string) => {
+  const a = state.accounts.find((x) => x.id === id)
+  return a ? a.name || bankById(a.bankId).name : ''
+}
+const txName = (t: Transaction) => t.note || categoryById(t.type as TxType, t.category).name
+const newestFirst = (a: Transaction, b: Transaction) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1)
 
-// แตะบัตรเพื่อขยายดูรายการในรอบนี้ (ดูอย่างเดียว) ใหม่สุดก่อน
-const openCards = ref(new Set<string>())
-function toggleCard(id: string) {
-  const next = new Set(openCards.value)
-  if (!next.delete(id)) next.add(id)
-  openCards.value = next
+// แถวที่แตะขยายได้ ใช้ร่วมกันทั้งหน้า
+const opened = ref(new Set<string>())
+function toggle(key: string) {
+  const next = new Set(opened.value)
+  if (!next.delete(key)) next.add(key)
+  opened.value = next
 }
-const cardItems = (id: string) =>
-  inCycle(netTxs.value, cycle.value)
-    .filter((t) => t.accountId === id && t.type !== 'transfer')
-    .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
-// ค้างชำระสะสมถึงวันนี้ (ไม่ขึ้นกับรอบที่เลือก)
-const debtOf = (id: string) => {
-  const card = state.accounts.find((a) => a.id === id)
-  return card ? cardDebt(card, netTxs.value, todayISO()) : 0
-}
-// บิลที่สรุปแล้วและยังไม่จ่าย (ตั้งแต่วันที่ 26)
-const dueOf = (id: string) => {
-  const card = state.accounts.find((a) => a.id === id)
-  return card ? cardBill(card, netTxs.value, todayISO()).due : 0
-}
-const anyDue = computed(() => creditAccounts.value.some((a) => dueOf(a.id) > 0))
-const splitOf = (ids: ReadonlySet<string>) => {
-  let spent = 0
-  let shared = 0
-  for (const t of inCycle(ownTxs.value, cycle.value)) {
-    if (t.type !== 'expense' || !ids.has(t.accountId)) continue
-    spent += t.amount
-    shared += t.amount - ownAmount(t)
-  }
-  return { spent, shared, own: spent - shared }
-}
-// CashBack ทั้งหมดของบัตร: ที่จดเดี่ยว + ที่หักในรายการแล้ว
-const nettedOf = (ids: ReadonlySet<string>) => nettedCashback(inCycle(netTxs.value, cycle.value), ids)
-const cardSplit = (id: string) => splitOf(new Set([id]))
-const cashbackOf = (id: string) => (credit.value.rows.find((r) => r.account.id === id)?.summary.income ?? 0) + nettedOf(new Set([id]))
-// ยอดใต้ชื่อบัตร: ส่วนที่คนอื่นช่วยออก ส่วนที่จ่ายเอง และยอดบิล (เฉพาะเมื่อไม่ซ้ำกับใช้ไปที่อยู่ขวามือ)
-interface CardCol { label: string; value: number; color: string }
-const cardCols = (split: { spent: number; shared: number; own: number }, cash: number, debt: number, due: boolean): CardCol[] => [
-  ...(split.shared ? [{ label: 'ช่วยออก', value: split.shared, color: 'text-share' }] : []),
-  ...(split.shared || cash ? [{ label: 'จ่ายเอง', value: split.own - cash, color: 'text-expense' }] : []),
-  ...(debt > 0 && (due || debt !== split.spent) ? [{ label: due ? 'ค้างชำระ' : 'รอบบิลนี้', value: debt, color: due ? 'text-expense' : '' }] : []),
-]
-const colsOf = (id: string, cash: number) => cardCols(cardSplit(id), cash, debtOf(id), dueOf(id) > 0)
-const totalDebt = computed(() => creditAccounts.value.reduce((s, a) => s + Math.max(0, debtOf(a.id)), 0))
-// รายการผ่อนที่ยังมีงวดเหลือ (นับจากวันนี้ ไม่ขึ้นกับรอบที่เลือก)
-const plansOf = (id: string) => activePlans(netTxs.value, id, todayISO())
-// รายการในหมวดที่แตะขยาย: นับแบบเดียวกับยอดรวม (groupCategoryOf)
-const itemsIn = (accounts: Account[], txs: Transaction[]) => (type: TxType, category: string) => {
+
+// รายการในหมวด: นับแบบเดียวกับยอดรวม (groupCategoryOf)
+const itemsIn = (accounts: Account[]) => (type: TxType, category: string) => {
   const ids = new Set(accounts.map((a) => a.id))
-  return inCycle(txs, cycle.value).filter((t) => {
+  return inCycle(ownTxs.value, cycle.value).filter((t) => {
     const c = groupCategoryOf(t, ids, salaryIds.value)
     return c?.type === type && c.category === category
   })
 }
-const bankIds = computed(() => new Set(bankAccounts.value.map((a) => a.id)))
-const creditIds = computed(() => new Set(creditAccounts.value.map((a) => a.id)))
-const bankItems = computed(() => itemsIn(bankAccounts.value, ownTxs.value))
-const cardCategoryItems = computed(() => itemsIn(creditAccounts.value, ownTxs.value))
-const creditSplit = computed(() => splitOf(creditIds.value))
-// ช่วยออกที่ยังไม่ได้คืน ต้องออกเงินจ่ายบัตรแทนไปก่อน
-const advance = computed(() => sharedPending(inCycle(ownTxs.value, cycle.value), creditIds.value))
-const totalCols = computed<CardCol[]>(() => [
-  ...cardCols(creditSplit.value, credit.value.total.income, totalDebt.value, anyDue.value),
-  ...(advance.value
-    ? [
-        { label: 'ออกแทนไปก่อน', value: advance.value, color: 'text-share' },
-        { label: 'ต้องเตรียมจ่ายบัตร', value: creditSplit.value.own - credit.value.total.income + advance.value, color: '' },
-      ]
-    : []),
-])
-// รายจ่ายรวมนับบัตรทันทีที่รูด หมวดชำระบัตรจึงไม่อยู่ในแยกตามหมวด (กันนับซ้ำ)
-const spend = computed(() => totalSpend(bank.value.total, cardOwnSpend(inCycle(ownTxs.value, cycle.value), creditIds.value)))
-// ยอดเงินรวมไม่รวมเงินที่กันไว้จ่ายบัตรแล้ว ณ สิ้นรอบ
-const reserve = computed(() => cardReserve(netTxs.value.filter((t) => t.date <= cycle.value.end), bankIds.value, creditIds.value))
-// เงินเหลือจากเดือนที่แล้ว แสดงแยกจากรายรับของรอบ (ที่โอนมาใช้รอบนี้ และที่อยู่ในบัญชีเดิม) แยกเป็นก้อนของตัวเองในรายรับแยกตามหมวด
-const carried = computed(() => bankAccounts.value.flatMap((a) => carryTransfers(a, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value)))
-const lastOf = (id: string) => carried.value.reduce((s, x) => (x.tx.toAccountId === id ? s + x.amount : s), 0)
-const rests = computed(() => new Map(bank.value.rows.map((r) => [r.account.id, accountRest(r.account, netTxs.value, cycle.value, salaryIds.value, r.summary)])))
-const unpaid = computed(() => unpaidBefore(creditAccounts.value as Account[], netTxs.value, cycle.value.start))
-const carry = computed(() => carried.value.reduce((s, x) => s + x.amount, 0) + [...rests.value.values()].reduce((s, r) => s + r.remain + r.bill, 0) - unpaid.value)
-const accountName = (id: string) => {
-  const a = state.accounts.find((x) => x.id === id)
-  return a?.name || bankById(a?.bankId ?? 'other').name
+const bankItems = computed(() => itemsIn(banks.value))
+const cardItems = computed(() => itemsIn(cards.value))
+
+// ── มาจากไหน ──
+interface Detail { label: string; sub?: string; value: number }
+const salaryName = computed(() => accountName([...salaryIds.value][0]))
+function sourceLabel(category: string): string {
+  if (category === 'salary') return salaryName.value ? `เงินเดือน (จาก${salaryName.value})` : 'เงินเดือน'
+  return category === CARRY ? 'เหลือจากเดือนที่แล้ว' : categoryById('income', category).name
 }
-const partsOf = (a: Account) => carryParts(a, netTxs.value, cycle.value, salaryIds.value, rests.value.get(a.id)!)
-// บรรทัดของบัญชี: มีกระเป๋าใช้ชื่อกระเป๋า ไม่มีใช้ชื่อบัญชี แล้วหักเงินที่กันไว้จ่ายบัตรรอบก่อน (กันไว้พอดีก้อนไหน ไม่ต้องแสดงก้อนนั้น)
-function withUnpaid(list: { label: string; value: number }[]) {
-  if (!unpaid.value) return list
-  const i = list.findIndex((x) => x.value === unpaid.value)
-  return i >= 0 ? list.filter((_, j) => j !== i) : [...list, { label: 'หักบัตรรอบก่อนที่ยังไม่จ่าย', value: -unpaid.value }]
-}
-const label = (a: Account, x: { label: string; value: number }) => (pocketsOf(a).length ? x : { label: `${accountName(a.id)} · ${x.label}`, value: x.value })
-const incomeExtra = (category: string) => (category === CARRY ? withUnpaid(bank.value.rows.flatMap((r) => partsOf(r.account).map((x) => label(r.account, x)))) : [])
-// เงินเข้ารวม = ได้มาในรอบ + จากเดือนที่แล้ว แจกแจงเหมือนกล่องรายรับของหน้าบัญชี
-const incomeTotal = computed(() => bank.value.total.income + carry.value)
-const incomeParts = computed(() => {
-  const salary = bank.value.total.byCategory.find((c) => c.type === 'income' && c.category === 'salary')?.amount ?? 0
-  return [
-    { label: 'เงินเดือน', value: salary },
-    { label: 'จากเดือนที่แล้ว', value: carry.value },
-    { label: 'อื่น ๆ', value: bank.value.total.income - salary },
-  ].filter((p) => p.value)
-})
-// ที่มาของจากเดือนที่แล้วใต้รายรับรวม
-const carryFrom = computed(() =>
-  withUnpaid(
-    bank.value.rows.flatMap((r) => {
-      const list = carrySources(r.account, partsOf(r.account), carried.value.filter((x) => x.tx.toAccountId === r.account.id), accountName)
-      if (pocketsOf(r.account).length) return list
-      const value = list.reduce((s, x) => s + x.value, 0)
-      return value ? [{ label: accountName(r.account.id), value }] : []
-    }),
+const savingsName = computed(() => `เงินเดิม${salaryName.value ? `จาก${salaryName.value}` : ''}`)
+// เหลือจากเดือนที่แล้วแยกตามกระเป๋า/บัญชี และหักบัตรรอบก่อนที่ยังไม่จ่าย
+const carryDetails = computed<Detail[]>(() => [
+  ...bank.value.rows.flatMap((r) =>
+    carryParts(r.account, netTxs.value, cycle.value, salaryIds.value, rests.value.get(r.account.id)!).map((x) => ({ label: x.label, sub: accountName(r.account.id), value: x.value })),
   ),
-)
-const incomeItems = computed(() => (type: TxType, category: string) => (category === CARRY ? carried.value.map((x) => x.tx) : bankItems.value(type, category)))
-const incomeAmount = (t: Transaction, category: string) => (category === CARRY ? carried.value.find((x) => x.tx.id === t.id)?.amount : undefined)
-const bankByCategory = computed(() => {
-  const list = bank.value.total.byCategory.filter((c) => c.category !== CARD_PAY)
-  if (carry.value > 0) list.push({ type: 'income', category: CARRY, amount: carry.value })
-  return { ...bank.value.total, byCategory: list.sort((a, b) => b.amount - a.amount) }
-})
-// รายจ่ายแยกตามหมวด: รวมบัญชีกับบัตร หรือกดดูทีละฝั่ง ยอดหลังหัวข้อหัก CashBack แล้ว (ตรงกับรายจ่ายรวม)
-const SPEND_VIEWS = [{ id: 'all', name: 'รวม' }, { id: 'bank', name: '🏦 บัญชี' }, { id: 'card', name: '💳 บัตรเครดิต' }] as const
-// แยกตามหมวด: รายรับกับรายจ่ายอยู่กล่องเดียวกัน สลับดูทีละฝั่ง
-const catPick = ref<TxType>()
-// ยังไม่ได้เลือก: รายจ่าย (รอบที่ยังไม่มีรายจ่ายแสดงรายรับ)
-const catType = computed<TxType>(() => catPick.value ?? (spend.value.total ? 'expense' : 'income'))
-const CAT_TABS = computed(() => [
-  { type: 'income' as const, label: carry.value ? 'เงินเข้ารวม' : 'รายรับ', value: incomeTotal.value, color: 'text-income' },
-  { type: 'expense' as const, label: 'รายจ่าย', value: spend.value.total, color: 'text-expense' },
+  ...carried.value.map((x) => ({ label: x.tx.note || 'โอนมาใช้ต่อ', sub: `${accountName(x.tx.accountId)} → ${accountName(x.tx.toAccountId)}`, value: x.amount })),
+  ...(unpaid.value ? [{ label: 'หักบัตรรอบก่อนที่ยังไม่จ่าย', value: -unpaid.value }] : []),
 ])
+const sources = computed(() =>
+  flow.value.sources.map((s) => {
+    const details: Detail[] =
+      s.category === CARRY
+        ? carryDetails.value
+        : bankItems.value('income', s.category).sort(newestFirst).map((t) => ({
+            label: t.type === 'transfer' ? t.note || `โอนเข้า${accountName(t.toAccountId)}` : txName(t),
+            sub: formatDay(t.date),
+            value: t.amount,
+          }))
+    return { ...s, key: `in:${s.category}`, icon: categoryById('income', s.category).icon, label: sourceLabel(s.category), details }
+  }),
+)
+// ใช้ไปกี่ % ของเงินเข้า
+const usedPct = computed(() => (flow.value.in > 0 ? Math.round((flow.value.out / flow.value.in) * 100) : flow.value.out ? 100 : 0))
+
+// ── เงินจ่ายบัตรพร้อมไหม ──
+const readyPct = computed(() => (money.value.cardDue ? Math.min(100, ((money.value.cardDue - money.value.short) / money.value.cardDue) * 100) : 100))
+// รายการที่ยังกันเงินไม่ครบ: แสดงเมื่ออธิบายยอดที่ขาดได้พอดีเท่านั้น
+const shortItems = computed(() => {
+  if (!money.value.short) return []
+  const list = [...funding.value.items.values()]
+    .filter((i) => i.need > i.funded && i.tx.date >= cycle.value.start && i.tx.date <= cycle.value.end)
+    .map((i) => ({ id: i.tx.id, name: txName(i.tx), card: accountName(i.tx.accountId), left: i.need - i.funded }))
+  return list.reduce((s, i) => s + i.left, 0) === money.value.short ? list : []
+})
+const cardRows = computed(() =>
+  cards.value.map((a) => {
+    const ids = new Set([a.id])
+    const txs = inCycle(netTxs.value, cycle.value).filter((t) => t.accountId === a.id && t.type !== 'transfer').sort(newestFirst)
+    let spent = 0
+    let shared = 0
+    for (const t of inCycle(ownTxs.value, cycle.value)) {
+      if (t.type !== 'expense' || t.accountId !== a.id) continue
+      spent += t.amount
+      shared += t.amount - ownAmount(t)
+    }
+    // CashBack ที่จดเป็นรายการเดี่ยว (ที่ผูกกับรายการถูกหักในยอดแล้ว)
+    const alone = credit.value.rows.find((r) => r.account.id === a.id)?.summary.income ?? 0
+    const due = -balanceOf(a, past.value)
+    const bill = isCurrent.value ? cardBill(a, netTxs.value, todayISO()) : null
+    const notes = [
+      due !== spent - alone ? `ใช้ไปรอบนี้ ${formatMoney(spent - alone)}` : '',
+      ...(shared ? [`จ่ายเอง ${formatMoney(spent - shared - alone)}`, `คนอื่นช่วยออก ${formatMoney(shared)}`] : []),
+    ].filter(Boolean)
+    return { account: a, key: `card:${a.id}`, txs, due, bill, notes, cashback: alone + nettedCashback(inCycle(netTxs.value, cycle.value), ids), plans: activePlans(netTxs.value, a.id, todayISO()) }
+  }),
+)
+
+// ── เงินอยู่ที่ไหน ──
+const places = computed(() =>
+  banks.value.map((a) => ({
+    account: a,
+    balance: balanceOf(a, past.value),
+    kept: cardReserve(past.value, new Set([a.id]), cardIds.value, funding.value),
+    pockets: pocketsOf(a).map((p) => ({ id: p.id, name: p.name, balance: pocketBalance(a, past.value, p.id) })),
+  })),
+)
+
+// บัญชีที่ไม่อยู่ในยอด (บัญชีรับเงินเดือนและเงินสด) บอกชื่อไว้ใต้ยอดใหญ่
+const notCounted = computed(() =>
+  state.accounts.filter((a) => !bankIds.value.has(a.id) && !cardIds.value.has(a.id)).map((a) => accountName(a.id)).join(' และ '),
+)
+
+// ── หมดไปกับอะไร: ไม่รวมหมวดชำระบัตร (นับตอนรูดแล้ว) ──
+const SPEND_VIEWS = [{ id: 'all', name: 'รวม' }, { id: 'bank', name: '🏦 จากบัญชี' }, { id: 'card', name: '💳 รูดบัตร' }] as const
 const spendView = ref<(typeof SPEND_VIEWS)[number]['id']>('all')
 const spendShown = computed(() => ({ all: spend.value.total, bank: spend.value.bank, card: spend.value.card })[spendView.value])
 const spendSummary = computed<CycleSummary>(() => {
-  if (spendView.value === 'bank') return bankByCategory.value
-  if (spendView.value === 'card') return credit.value.total
   const cats = new Map<string, CycleSummary['byCategory'][number]>()
-  for (const c of [...bankByCategory.value.byCategory, ...credit.value.total.byCategory]) {
-    if (c.type === 'expense') cats.set(c.category, { ...c, amount: (cats.get(c.category)?.amount ?? 0) + c.amount })
+  for (const c of [...(spendView.value === 'card' ? [] : bank.value.total.byCategory), ...(spendView.value === 'bank' ? [] : credit.value.total.byCategory)]) {
+    if (c.type === 'expense' && c.category !== CARD_PAY) cats.set(c.category, { ...c, amount: (cats.get(c.category)?.amount ?? 0) + c.amount })
   }
   return { ...bank.value.total, byCategory: [...cats.values()].sort((a, b) => b.amount - a.amount) }
 })
 const spendItems = (type: TxType, category: string) => [
   ...(spendView.value === 'card' ? [] : bankItems.value(type, category)),
-  ...(spendView.value === 'bank' ? [] : cardCategoryItems.value(type, category)),
+  ...(spendView.value === 'bank' ? [] : cardItems.value(type, category)),
 ]
 </script>
 
@@ -176,189 +145,199 @@ const spendItems = (type: TxType, category: string) => [
   <main class="page page-wide">
     <TopBar title="ภาพรวม" back="/" />
 
-    <!-- มือถือ: ยอดรวม → แต่ละบัญชี/บัตร → แยกตามหมวด / จอกว้าง: ยอดรวมกับหมวดซ้าย แต่ละบัญชี/บัตรขวา -->
-    <div class="lg:grid lg:grid-cols-[400px_1fr] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8">
+    <div v-if="!banks.length" class="card text-center text-sm text-muted">ยังไม่มีบัญชีในภาพรวม เพิ่มบัญชีที่ใช้จ่ายก่อน</div>
+    <!-- มือถือเรียงบนลงล่าง / จอกว้าง: ยอดกับหมวดซ้าย บัตรกับบัญชีขวา -->
+    <div v-else class="lg:grid lg:grid-cols-[440px_1fr] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8">
       <div class="lg:col-start-1 lg:row-start-1">
         <CycleNav v-model="cycleKey" />
 
+        <!-- 1. เหลือใช้ได้จริง -->
         <section class="card rise mt-2.5" style="--i: 1">
-          <div class="text-[13px] text-muted">🏦 ยอดเงินรวม ณ สิ้นรอบ</div>
-          <div class="text-[28px] leading-[1.2] font-bold tabular-nums">฿<CountUp :value="bank.total.closing - reserve" /></div>
-          <div class="mt-3 grid grid-cols-2 gap-2.5">
-            <div class="rounded-[14px] bg-income-soft px-3 py-2.5">
-              <div class="text-[13px] text-muted">{{ carry ? 'เงินเข้ารวม' : 'รายรับรวม' }}</div>
-              <div class="text-xl font-bold tabular-nums text-income"><CountUp :value="incomeTotal" /></div>
-              <div v-for="p in carry ? incomeParts : []" :key="p.label" class="text-xs tabular-nums text-muted">
-                {{ p.label }} <CountUp :value="p.value" />
-                <div v-for="f in p.label === 'จากเดือนที่แล้ว' && carryFrom.length > 1 ? carryFrom : []" :key="f.label" class="flex justify-between gap-2 pl-2 text-[11px] leading-4">
-                  <span class="min-w-0">• {{ f.label }}</span><span class="flex-none">{{ f.value < 0 ? '−' : '' }}<CountUp :value="Math.abs(f.value)" /></span>
+          <div class="text-sm font-semibold text-muted">{{ isCurrent ? 'เหลือใช้ได้จริง' : 'เหลือ ณ สิ้นรอบ' }}</div>
+          <div class="text-[40px] leading-[1.2] font-bold tabular-nums" :class="{ 'text-expense': money.left < 0 }">฿<CountUp :value="money.left" /></div>
+          <div class="mt-2 space-y-0.5 border-t border-line pt-2.5 text-sm tabular-nums">
+            <div v-for="p in places" :key="p.account.id" class="flex justify-between gap-3"><span class="min-w-0 truncate text-muted">เงินใน{{ accountName(p.account.id) }}</span><span class="flex-none">{{ formatMoney(p.balance) }}</span></div>
+            <div v-if="cards.length" class="flex justify-between gap-3"><span class="text-muted">หักยอดบัตรที่ต้องจ่าย</span><span>{{ formatMoney(-money.cardDue) }}</span></div>
+            <div v-if="notCounted" class="pt-1 text-[13px] text-muted">ไม่รวมเงินใน{{ notCounted }}</div>
+          </div>
+        </section>
+
+        <!-- 2. มาจากไหน ไปไหน -->
+        <div class="section-title"><span>เงินรอบนี้ มาจากไหน ไปไหน</span></div>
+        <section class="card rise tabular-nums" style="--i: 2">
+          <div class="flex items-baseline justify-between gap-3 font-semibold">
+            <span>เงินเข้า</span><span class="text-lg text-income">{{ formatMoney(flow.in) }}</span>
+          </div>
+          <div class="mt-1">
+            <div v-for="s in sources" :key="s.key">
+              <button type="button" class="flex w-full items-center gap-2.5 py-1.5 text-left text-[15px]" :aria-expanded="opened.has(s.key)" :disabled="!s.details.length" @click="toggle(s.key)">
+                <span class="w-6 flex-none text-center" aria-hidden="true">{{ s.icon }}</span>
+                <span class="min-w-0 flex-1">{{ s.label }}</span>
+                <span class="flex-none">{{ formatMoney(s.amount) }}</span>
+                <span class="w-3 flex-none text-center text-muted transition-transform" :class="{ 'rotate-90': opened.has(s.key), invisible: !s.details.length }" aria-hidden="true">›</span>
+              </button>
+              <Transition name="expand">
+                <div v-if="opened.has(s.key)" class="mb-1.5 ml-[34px] divide-y divide-line rounded-xl bg-card-2 px-3 text-sm">
+                  <div v-for="(d, i) in s.details" :key="i" class="flex items-center justify-between gap-3 py-2">
+                    <span class="min-w-0"><span class="block truncate">{{ d.label }}</span><span v-if="d.sub" class="block truncate text-xs text-muted">{{ d.sub }}</span></span>
+                    <span class="flex-none">{{ formatMoney(d.value) }}</span>
+                  </div>
                 </div>
-              </div>
+              </Transition>
             </div>
-            <div class="rounded-[14px] bg-expense-soft px-3 py-2.5">
-              <div class="text-[13px] text-muted">รายจ่ายรวม</div>
-              <div class="text-xl font-bold tabular-nums text-expense"><CountUp :value="spend.total" /></div>
-              <div v-if="creditAccounts.length && spend.total" class="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted">
-                <span>บัญชี <CountUp :value="spend.bank" /></span><span>บัตร <CountUp :value="spend.card" /></span>
-              </div>
-            </div>
+            <p v-if="!sources.length" class="py-1.5 text-sm text-muted">ยังไม่มีเงินเข้าในรอบนี้</p>
           </div>
-          <div v-if="bank.total.refunded || reserve" class="mt-3 space-y-1 px-1 text-sm">
-            <div v-if="bank.total.refunded" class="flex justify-between text-share"><span>🤝 ได้คืนจากคนช่วยออก</span><b class="tabular-nums"><CountUp :value="bank.total.refunded" /></b></div>
-            <div v-if="reserve" class="flex justify-between text-muted"><span>💳 กันไว้จ่ายบัตร (ไม่รวมในยอด)</span><span class="tabular-nums"><CountUp :value="reserve" /></span></div>
+
+          <div class="mt-2 flex items-baseline justify-between gap-3 border-t border-line pt-3 font-semibold">
+            <span>เงินออก</span><span class="text-lg text-expense">{{ formatMoney(-flow.out) }}</span>
           </div>
-          <details class="mt-2 px-1 text-xs text-muted">
-            <summary class="cursor-pointer">ยอดนี้นับอะไรบ้าง</summary>
-            <p class="mt-1">ยอดเงินไม่รวมบัญชีรับเงินเดือน เงินสด และบัตรเครดิต (เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นรายรับ) เงินเข้ารวม = รายรับของรอบ + เงินเหลือจากเดือนที่แล้ว ไม่นับเงินที่โอนระหว่างบัญชี และเงินที่ได้คืนจากคนช่วยออกไม่นับเป็นรายรับ รายจ่ายรวมนับบัตรส่วนที่จ่ายเองทันทีที่รูด (หัก CashBack) ไม่นับซ้ำตอนชำระบัตร</p>
-          </details>
+          <div class="mt-1 text-[15px]">
+            <div class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">🏦</span><span class="flex-1">จ่ายจากบัญชี</span><span>{{ formatMoney(-spend.bank) }}</span><span class="w-3 flex-none" /></div>
+            <div v-if="cards.length" class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">💳</span><span class="flex-1">รูดบัตร (ส่วนที่จ่ายเอง)</span><span>{{ formatMoney(-spend.card) }}</span><span class="w-3 flex-none" /></div>
+            <div v-if="flow.savings" class="flex items-center gap-2.5 py-1.5 text-muted"><span class="w-6 flex-none text-center" aria-hidden="true">🏷️</span><span class="flex-1">ส่วนที่จ่ายด้วย{{ savingsName }}</span><span>+{{ formatMoney(flow.savings) }}</span><span class="w-3 flex-none" /></div>
+          </div>
+          <div v-if="flow.savingsLeft" class="mt-2 flex items-center gap-2.5 border-t border-line pt-3 text-[15px]">
+            <span class="w-6 flex-none text-center" aria-hidden="true">🏷️</span><span class="flex-1">{{ savingsName }} ยังไม่ได้ใช้</span><span>{{ formatMoney(flow.savingsLeft) }}</span><span class="w-3 flex-none" />
+          </div>
+          <div v-if="flow.others" class="mt-2 flex items-center gap-2.5 border-t border-line pt-3 text-[15px] text-share">
+            <span class="w-6 flex-none text-center" aria-hidden="true">🤝</span><span class="flex-1">{{ flow.others < 0 ? 'ออกแทนคนอื่น ยังไม่ได้คืน' : 'ได้คืนของที่ออกแทนไว้ก่อน' }}</span><span>{{ formatMoney(flow.others) }}</span><span class="w-3 flex-none" />
+          </div>
+
+          <div class="mt-2 border-t border-line pt-3">
+            <div class="flex items-baseline justify-between gap-3 font-bold"><span>เหลือ</span><span class="text-lg" :class="{ 'text-expense': money.left < 0 }">{{ formatMoney(money.left) }}</span></div>
+            <div class="mt-2 h-2 overflow-hidden rounded-full bg-card-2" aria-hidden="true"><div class="bar-grow h-full rounded-full bg-expense" :style="{ width: `${Math.min(100, usedPct)}%` }" /></div>
+            <div class="mt-1 text-[13px] text-muted">ใช้ไป {{ usedPct }}% ของเงินเข้า</div>
+          </div>
         </section>
       </div>
 
       <div class="lg:col-start-2 lg:row-span-2 lg:row-start-1">
-        <!-- บัญชีปกติ: ดูอย่างเดียว ไม่ใช่ลิงก์ (กันสับสนกับหน้าแรก) -->
-        <div class="section-title lg:mt-0"><span>🏦 บัญชี</span><span>รวมเงินโอนเข้า-ออก</span></div>
-        <div v-if="bank.rows.length" class="card rise divide-y divide-line py-1" style="--i: 1">
-          <div v-for="r in bank.rows" :key="r.account.id" class="py-3">
-            <div class="flex items-center gap-3">
-              <BankLogo :bank-id="r.account.bankId" />
-              <div class="min-w-0 flex-1 truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
-              <div class="flex-none text-right">
-                <div class="text-[11px] text-muted">คงเหลือ</div>
-                <div class="text-[17px] font-bold tabular-nums"><CountUp :value="r.summary.closing" /></div>
+        <!-- 3. เงินจ่ายบัตรพร้อมไหม -->
+        <template v-if="cards.length">
+          <div class="section-title lg:mt-0"><span>เงินจ่ายบัตรพร้อมไหม</span></div>
+          <section class="card rise tabular-nums" style="--i: 2">
+            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+              <div>
+                <div class="text-[13px] text-muted">ต้องจ่ายบัตรทั้งหมด</div>
+                <div class="text-[22px] leading-tight font-bold">{{ formatMoney(money.cardDue) }}</div>
+              </div>
+              <span v-if="!money.cardDue" class="rounded-full bg-card-2 px-3 py-1 text-sm font-semibold text-muted">ไม่มียอดค้าง</span>
+              <span v-else-if="money.short" class="rounded-full bg-expense-soft px-3 py-1 text-sm font-semibold text-expense">ขาดอีก {{ formatMoney(money.short) }}</span>
+              <span v-else class="rounded-full bg-income-soft px-3 py-1 text-sm font-semibold text-income">✓ กันเงินครบแล้ว</span>
+            </div>
+            <template v-if="money.cardDue">
+              <div class="mt-3 h-2 overflow-hidden rounded-full bg-card-2" aria-hidden="true"><div class="bar-grow h-full rounded-full" :class="money.short ? 'bg-accent' : 'bg-income'" :style="{ width: `${readyPct}%` }" /></div>
+              <div class="mt-1 text-[13px] text-muted">กันไว้แล้ว {{ formatMoney(money.reserve) }}</div>
+            </template>
+            <div v-if="shortItems.length" class="mt-2.5 rounded-xl bg-expense-soft px-3 py-2 text-sm">
+              <div v-for="i in shortItems" :key="i.id" class="flex items-baseline justify-between gap-3 py-0.5">
+                <span class="min-w-0"><span class="block">{{ i.name }}</span><span class="block text-xs text-muted">{{ i.card }}</span></span><span class="flex-none font-semibold text-expense">ขาด {{ formatMoney(i.left) }}</span>
               </div>
             </div>
-            <AccountFlow :summary="r.summary" :from-last="lastOf(r.account.id)" :rest="rests.get(r.account.id)" />
-          </div>
-        </div>
-        <div v-else class="card text-center text-sm text-muted">ยังไม่มีบัญชีในภาพรวม</div>
+            <CardTopUp v-if="isCurrent" bare />
 
-        <!-- บัตรเครดิต: แตะบัตรเพื่อดูรายการที่รูดและงวดผ่อน -->
-        <template v-if="creditAccounts.length">
-          <div class="section-title"><span>💳 บัตรเครดิต</span><span>แตะบัตรเพื่อดูรายการ</span></div>
-          <div class="card rise divide-y divide-line py-1" style="--i: 2">
-            <div v-if="credit.rows.length > 1" class="py-3 tabular-nums">
-              <div class="flex items-center gap-3">
-                <div class="min-w-0 flex-1">
-                  <div class="font-semibold">รวมทุกบัตร</div>
-                  <div v-if="credit.total.income + nettedOf(creditIds)" class="mt-1 w-fit rounded-full bg-income px-2 py-0.5 text-xs font-semibold text-card">💸 CashBack +<CountUp :value="credit.total.income + nettedOf(creditIds)" /></div>
-                </div>
-                <div class="text-right">
-                  <div class="text-[11px] text-muted">ใช้ไปทั้งหมด</div>
-                  <div class="text-[17px] font-bold text-expense"><CountUp :value="creditSplit.spent" /></div>
-                </div>
-                <span class="w-4" />
-              </div>
-              <div v-if="totalCols.length" class="mt-1.5 flex flex-wrap gap-x-5 gap-y-1">
-                <div v-for="c in totalCols" :key="c.label">
-                  <div class="text-[11px] leading-4 text-muted">{{ c.label }}</div>
-                  <div class="text-sm leading-5 font-semibold" :class="c.color"><CountUp :value="c.value" /></div>
-                </div>
+            <div class="mt-3 divide-y divide-line border-t border-line">
+              <div v-for="c in cardRows" :key="c.key" class="py-3 last:pb-0">
+                <button type="button" class="flex w-full items-center gap-3 text-left" :aria-expanded="opened.has(c.key)" @click="toggle(c.key)">
+                  <BankLogo :bank-id="c.account.bankId" :size="36" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block leading-snug font-semibold">{{ accountName(c.account.id) }}</span>
+                    <span v-for="n in c.notes" :key="n" class="block text-xs text-muted">{{ n }}</span>
+                    <span v-if="c.bill?.due" class="block text-xs font-semibold text-expense">บิลรอชำระ {{ formatMoney(c.bill.due) }} · ครบ {{ formatDay(c.bill.dueDate) }}</span>
+                    <span v-if="c.cashback" class="block text-xs font-semibold text-income">ได้ CashBack {{ formatMoney(c.cashback) }}</span>
+                  </span>
+                  <span class="flex-none font-bold">{{ formatMoney(c.due) }}</span>
+                  <span class="w-3 flex-none text-center text-muted transition-transform" :class="{ 'rotate-90': opened.has(c.key) }" aria-hidden="true">›</span>
+                </button>
+                <Transition name="expand">
+                  <div v-if="opened.has(c.key)">
+                    <div class="mt-3 divide-y divide-line rounded-xl bg-card-2 px-3">
+                      <div v-for="t in c.txs" :key="t.id" class="flex items-center gap-3 py-2 text-sm">
+                        <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
+                        <div class="min-w-0 flex-1">
+                          <div class="truncate">{{ txName(t) }}</div>
+                          <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
+                          <FundInfo :tx="t" />
+                          <div v-if="t.type === 'expense' && t.shared" class="mt-0.5 text-xs text-share">ช่วยออก {{ formatMoney(t.amount - ownAmount(t)) }} · จ่ายเอง {{ formatMoney(ownAmount(t)) }}</div>
+                        </div>
+                        <span class="flex-none" :class="{ 'text-income': t.type === 'income' }">{{ t.type === 'income' ? '+' : '' }}{{ formatMoney(t.amount) }}</span>
+                      </div>
+                      <p v-if="!c.txs.length" class="py-3 text-center text-sm text-muted">ยังไม่มีรายการในรอบนี้</p>
+                    </div>
+                    <template v-if="c.plans.length">
+                      <div class="mt-3 mb-1.5 text-[13px] font-semibold text-muted">กำลังผ่อน</div>
+                      <div class="divide-y divide-line rounded-xl bg-card-2 px-3">
+                        <div v-for="p in c.plans" :key="p.planId" class="flex items-center gap-3 py-2 text-sm">
+                          <div class="min-w-0 flex-1">
+                            <div class="truncate">{{ p.name || categoryById('expense', p.category).name }}</div>
+                            <div class="text-xs text-muted">จ่ายแล้ว {{ p.paid }}/{{ p.of }} งวด</div>
+                          </div>
+                          <span class="flex-none">เหลือ {{ formatMoney(p.remaining) }}</span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </Transition>
               </div>
             </div>
-            <div v-for="r in credit.rows" :key="r.account.id" class="py-3">
-              <button
-                type="button"
-                class="flex w-full items-center gap-3 text-left"
-                :aria-expanded="openCards.has(r.account.id)"
-                @click="toggleCard(r.account.id)"
-              >
-                <BankLogo :bank-id="r.account.bankId" />
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-semibold">{{ r.account.name || bankById(r.account.bankId).name }}</div>
-                  <div v-if="cashbackOf(r.account.id)" class="pop mt-1 w-fit rounded-full bg-income px-2 py-0.5 text-xs font-semibold tabular-nums text-card">💸 CashBack +<CountUp :value="cashbackOf(r.account.id)" /></div>
-                </div>
-                <div class="text-right">
-                  <div class="text-[11px] text-muted">ใช้ไปทั้งหมด</div>
-                  <div class="text-[17px] font-bold tabular-nums text-expense"><CountUp :value="cardSplit(r.account.id).spent" /></div>
-                </div>
-                <span class="w-4 text-center text-muted transition-transform" :class="{ 'rotate-90': openCards.has(r.account.id) }" aria-hidden="true">›</span>
-              </button>
-              <div v-if="colsOf(r.account.id, r.summary.income).length" class="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 tabular-nums sm:pl-14">
-                <div v-for="c in colsOf(r.account.id, r.summary.income)" :key="c.label">
-                  <div class="text-[11px] leading-4 text-muted">{{ c.label }}</div>
-                  <div class="text-sm leading-5 font-semibold" :class="c.color"><CountUp :value="c.value" /></div>
-                </div>
-              </div>
+          </section>
+        </template>
 
-              <!-- รายการที่รูดบัตรในรอบนี้ (ดูอย่างเดียว) -->
-              <Transition name="expand">
-              <div v-if="openCards.has(r.account.id)" class="mt-3 divide-y divide-line rounded-xl bg-card-2 px-3">
-                <div v-for="t in cardItems(r.account.id)" :key="t.id" class="flex items-center gap-3 py-2 text-sm">
-                  <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
-                  <span class="flex-none text-lg">{{ categoryById(t.type as TxType, t.category).icon }}</span>
-                  <div class="min-w-0 flex-1">
-                    <div class="truncate">{{ t.note || categoryById(t.type as TxType, t.category).name }}</div>
-                    <div v-if="t.note" class="truncate text-xs text-muted">{{ categoryById(t.type as TxType, t.category).name }}</div>
-                    <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
-                    <FundInfo :tx="t" />
-                    <div v-if="t.type === 'expense' && t.shared" class="mt-0.5 inline-block rounded-full bg-share-soft px-2 py-0.5 text-xs font-semibold text-share">🤝 ช่วยออก <CountUp :value="t.amount - ownAmount(t)" /> · จ่ายเอง <CountUp :value="ownAmount(t)" /></div>
-                  </div>
-                  <!-- CashBack เป็นเงินเข้า -->
-                  <span class="flex-none tabular-nums" :class="{ 'text-income': t.type === 'income' }">{{ t.type === 'income' ? '+' : '' }}<CountUp :value="t.amount" /></span>
-                </div>
-                <p v-if="!cardItems(r.account.id).length" class="py-3 text-center text-sm text-muted">ยังไม่มีรายการในรอบนี้</p>
+        <!-- 4. เงินอยู่ที่ไหน -->
+        <div class="section-title" :class="{ 'lg:mt-0': !cards.length }"><span>เงินอยู่ที่ไหน</span><span class="tabular-nums">รวม {{ formatMoney(money.inBank) }}</span></div>
+        <section class="card rise divide-y divide-line py-1 tabular-nums" style="--i: 3">
+          <div v-for="p in places" :key="p.account.id" class="flex items-start gap-3 py-3">
+            <BankLogo :bank-id="p.account.bankId" :size="36" />
+            <div class="min-w-0 flex-1">
+              <div class="flex items-baseline justify-between gap-3 font-semibold">
+                <span class="truncate">{{ accountName(p.account.id) }}</span><span class="flex-none font-bold" :class="{ 'text-expense': p.balance < 0 }">{{ formatMoney(p.balance) }}</span>
               </div>
-              </Transition>
-
-              <!-- กำลังผ่อน: งวดที่จ่ายแล้วและยอดที่ยังเหลือ -->
-              <template v-if="openCards.has(r.account.id) && plansOf(r.account.id).length">
-                <div class="mt-3 mb-1.5 text-[13px] font-semibold text-muted">กำลังผ่อน</div>
-                <div class="divide-y divide-line rounded-xl bg-card-2 px-3">
-                  <div v-for="p in plansOf(r.account.id)" :key="p.planId" class="flex items-center gap-3 py-2 text-sm">
-                    <span class="flex-none text-lg">{{ categoryById('expense', p.category).icon }}</span>
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate">{{ p.name || categoryById('expense', p.category).name }}</div>
-                      <div class="text-xs text-muted">จ่ายแล้ว {{ p.paid }}/{{ p.of }} งวด · เหลือ {{ p.of - p.paid }} งวด</div>
-                    </div>
-                    <div class="text-right">
-                      <div class="text-[11px] text-muted">ยังเหลือ</div>
-                      <div class="tabular-nums"><CountUp :value="p.remaining" /></div>
-                    </div>
-                  </div>
-                </div>
+              <div v-for="x in p.pockets" :key="x.id" class="flex justify-between gap-3 text-sm text-muted"><span class="truncate">{{ x.name }}</span><span class="flex-none" :class="{ 'font-semibold text-expense': x.balance < 0 }">{{ formatMoney(x.balance) }}</span></div>
+              <template v-if="p.kept">
+                <div class="flex justify-between gap-3 text-sm text-accent"><span>กันไว้จ่ายบัตร</span><span class="flex-none">{{ formatMoney(p.kept) }}</span></div>
+                <div v-if="p.balance !== p.kept" class="flex justify-between gap-3 text-sm text-muted"><span>ใช้ได้</span><span class="flex-none">{{ formatMoney(p.balance - p.kept) }}</span></div>
               </template>
             </div>
           </div>
-        </template>
+        </section>
       </div>
 
+      <!-- 5. หมดไปกับอะไร -->
       <div class="lg:col-start-1 lg:row-start-2">
-        <div class="section-title"><span>แยกตามหมวด</span></div>
-        <div class="mb-2 grid grid-cols-2 rounded-[14px] bg-card-2 p-1" role="radiogroup" aria-label="แยกตามหมวดของ">
-          <button
-            v-for="t in CAT_TABS"
-            :key="t.type"
-            type="button"
-            role="radio"
-            :aria-checked="catType === t.type"
-            class="rounded-[10px] p-2 text-sm font-semibold tabular-nums"
-            :class="catType === t.type ? ['bg-card shadow-card', t.color] : 'text-muted'"
-            @click="catPick = t.type"
-          >
-            {{ t.label }} <CountUp :value="t.value" />
-          </button>
-        </div>
-        <CategoryBreakdown v-if="catType === 'income'" :summary="bankByCategory" type="income" :items-for="incomeItems" :ids="bankIds" :cover="cover" :amount-for="incomeAmount" :extra-for="incomeExtra" />
-        <template v-else>
-        <div v-if="creditAccounts.length" class="mb-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="รายจ่ายแยกตามหมวดของ">
+        <div class="section-title"><span>หมดไปกับอะไร</span><span class="tabular-nums">{{ formatMoney(spendShown) }}</span></div>
+        <div v-if="cards.length" class="mb-2 grid grid-cols-3 rounded-[14px] bg-card-2 p-1" role="radiogroup" aria-label="รายจ่ายของ">
           <button
             v-for="v in SPEND_VIEWS"
             :key="v.id"
             type="button"
             role="radio"
             :aria-checked="spendView === v.id"
-            class="chip rounded-full border-2 px-3 py-1 text-sm"
-            :class="spendView === v.id ? 'border-accent bg-card font-semibold text-accent' : 'border-transparent bg-card-2'"
+            class="rounded-[10px] p-2 text-sm font-semibold"
+            :class="spendView === v.id ? 'bg-card shadow-card' : 'text-muted'"
             @click="spendView = v.id"
           >
-            {{ v.name }}<span v-if="spendView === v.id && v.id !== 'all'" class="ml-1 tabular-nums"><CountUp :value="spendShown" /></span>
+            {{ v.name }}
           </button>
         </div>
         <CategoryBreakdown :key="spendView" :summary="spendSummary" type="expense" :items-for="spendItems" :ids="bankIds" :cover="cover" />
         <div v-if="spendView !== 'bank' && credit.total.income" class="mx-1 mt-1.5 flex justify-between text-[13px] text-income">
-          <span>💸 หักจาก CashBack</span><span class="tabular-nums">−<CountUp :value="credit.total.income" /></span>
+          <span>หักจาก CashBack</span><span class="tabular-nums">{{ formatMoney(-credit.total.income) }}</span>
         </div>
-        </template>
+
+        <div v-if="spendView === 'all' && flow.savings" class="mx-1 mt-1.5 flex justify-between text-[13px] text-muted">
+          <span>ในนี้จ่ายด้วย{{ savingsName }}</span><span class="tabular-nums">{{ formatMoney(flow.savings) }}</span>
+        </div>
+
+        <details class="mx-1 mt-4 text-[13px] text-muted">
+          <summary class="cursor-pointer">หน้านี้นับอะไรบ้าง</summary>
+          <ul class="mt-1.5 list-disc space-y-1 pl-5">
+            <li>ไม่รวมเงินในบัญชีรับเงินเดือนและเงินสด เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นเงินเข้า</li>
+            <li>เงินเดิมที่โอนมาซื้อของไม่นับเป็นเงินเข้า แต่เอาไปหักจากเงินออก</li>
+            <li>ของที่รูดบัตรนับเป็นเงินออกทันทีที่รูด ไม่นับซ้ำตอนจ่ายบิล และหัก CashBack แล้ว</li>
+            <li>บิลของรอบไหนนับเป็นของรอบนั้น แม้จ่ายหรือโอนเงินมาจ่ายหลังขึ้นรอบใหม่แล้ว</li>
+            <li>โอนระหว่างบัญชีตัวเองไม่นับ ส่วนที่คนอื่นช่วยออกไม่นับเป็นรายจ่ายของเรา</li>
+          </ul>
+        </details>
       </div>
     </div>
   </main>

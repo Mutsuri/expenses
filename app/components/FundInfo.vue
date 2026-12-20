@@ -15,7 +15,9 @@ const paysFor = computed(() =>
     .join(' · '),
 )
 
-function sourceName(s: { accountId: string; pocket?: string }): string {
+function sourceName(s: { fund: Transaction; accountId: string; pocket?: string }): string {
+  // รายรับที่เอามาจ่าย บอกว่าได้มาจากอะไร
+  if (s.fund.type === 'income') return s.fund.note || categoryById('income', s.fund.category).name
   const a = state.accounts.find((x) => x.id === s.accountId)
   if (!a) return ''
   const pocket = pocketsOf(a).find((p) => p.id === resolvePocket(a, s.pocket))

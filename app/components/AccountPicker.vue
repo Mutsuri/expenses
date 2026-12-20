@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // เลือกบัญชีด้วยปุ่มมีโลโก้ (แทน <select> ที่หน้าตาต่างกันไปตามเครื่อง)
 import { bankById } from '#shared/utils/banks'
-import type { Account } from '#shared/utils/stats'
+import { isCardPayer, type Account } from '#shared/utils/stats'
 
 defineProps<{ accounts: Account[] }>()
 const model = defineModel<string>({ required: true })
@@ -22,6 +22,7 @@ const model = defineModel<string>({ required: true })
       <BankLogo :bank-id="a.bankId" :size="28" />
       <span class="min-w-0 flex-1 truncate">{{ a.name || bankById(a.bankId).name }}</span>
       <span v-if="a.salary" class="flex-none text-xs" aria-label="บัญชีรับเงินเดือน">💼</span>
+      <span v-else-if="isCardPayer(a)" class="flex-none text-xs" aria-label="บัญชีจ่ายบัตรเครดิต">💳</span>
     </button>
   </div>
 </template>

@@ -1,0 +1,72 @@
+// ตัวเลขหลักของภาพรวม: เหลือใช้ได้จริง = เงินในบัญชี − ที่ต้องจ่ายบัตร = เงินเข้า − เงินออก (± เงินที่ออกแทนคนอื่น)
+import { CARRY, SAVINGS } from './categories'
+import { balanceOf, cardReserve, txDate, type Account, type CycleSummary, type Earmarks, type Transaction } from './stats'
+
+export interface CycleMoney {
+  /** เงินในบัญชีภาพรวม ณ สิ้นรอบ (รวมที่กันไว้จ่ายบัตร) */
+  inBank: number
+  /** ยอดบัตรทุกใบที่ยังไม่ได้จ่าย ณ สิ้นรอบ */
+  cardDue: number
+  left: number
+  /** เงินในบัญชีที่กันไว้จ่ายบัตรแล้ว */
+  reserve: number
+  /** ยอดบัตรที่ยังไม่ได้กันเงิน */
+  short: number
+}
+
+/**
+ * รายการที่นับถึงสิ้นรอบ: ใช้ txDate เหมือนตอนจัดเข้ารอบ บิลของรอบนี้ที่จ่าย (หรือโอนเงินมาจ่าย) หลังขึ้นรอบใหม่จึงนับเป็นของรอบนี้
+ * ยอดเหลือของรอบจึงเท่ากับ "เหลือจากเดือนที่แล้ว" ของรอบถัดไป
+ */
+export const uptoCycle = (txs: Transaction[], end: string) => txs.filter((t) => txDate(t) <= end)
+
+/** past = รายการที่หัก CashBack แล้ว (netTxs) ถึงสิ้นรอบ จาก uptoCycle */
+export function cycleMoney(banks: readonly Account[], cards: readonly Account[], past: Transaction[], earmarks?: Earmarks): CycleMoney {
+  const inBank = banks.reduce((s, a) => s + balanceOf(a, past), 0)
+  const cardDue = cards.reduce((s, a) => s + Math.max(0, -balanceOf(a, past)), 0)
+  const reserve = cardReserve(past, new Set(banks.map((a) => a.id)), new Set(cards.map((a) => a.id)), earmarks)
+  return { inBank, cardDue, left: inBank - cardDue, reserve, short: Math.max(0, cardDue - reserve) }
+}
+
+export interface CardTopUp {
+  /** เงินจ่ายบัตรที่อยู่ในบัญชีจ่ายบัตรแล้ว */
+  kept: number
+  /** ต้องโอนเข้าอีกเท่าไรถึงจะพอจ่ายบัตรทุกใบ */
+  need: number
+  /** ส่วนของ need ที่กันไว้ในบัญชีอื่นแล้ว แค่โอนต่อมา */
+  elsewhere: number
+}
+
+/** past = รายการถึงสิ้นรอบ (uptoCycle), money = cycleMoney ของรอบเดียวกัน */
+export function cardTopUp(payer: Account, cards: readonly Account[], past: Transaction[], money: CycleMoney, earmarks?: Earmarks): CardTopUp {
+  const reserved = cardReserve(past, new Set([payer.id]), new Set(cards.map((a) => a.id)), earmarks)
+  // เงินที่กันไว้ถูกใช้ไปแล้ว: นับเท่าที่ยังอยู่จริง
+  const kept = Math.max(0, Math.min(reserved, balanceOf(payer, past)))
+  const need = Math.max(0, money.cardDue - kept)
+  return { kept, need, elsewhere: Math.min(need, Math.max(0, money.reserve - reserved)) }
+}
+
+export interface CycleFlow {
+  /** ที่มาของเงิน (หมวดรายรับ และ CARRY = จากเดือนที่แล้ว) */
+  sources: { category: string; amount: number }[]
+  /** ไม่รวมเงินเดิมที่โอนมาซื้อของ (ไม่ใช่รายรับ) */
+  in: number
+  /** รายจ่ายที่ใช้เงินรอบนี้จ่าย = รายจ่ายทั้งหมด − savings */
+  out: number
+  /** รายจ่ายส่วนที่จ่ายด้วยเงินเดิม */
+  savings: number
+  /** เงินเดิมที่โอนมาแล้วแต่ยังไม่ได้ใช้ */
+  savingsLeft: number
+  /** ส่วนต่างให้ลงตัวกับเหลือใช้ได้จริง: ติดลบ = ออกแทนคนอื่นยังไม่ได้คืน, บวก = ได้คืนของที่ออกแทนไปก่อนรอบนี้ */
+  others: number
+}
+
+/** เงินเข้า − เงินออก + savingsLeft + others = left เสมอ */
+export function cycleFlow(total: CycleSummary, carry: number, spend: number, left: number): CycleFlow {
+  const income = total.byCategory.filter((c) => c.type === 'income')
+  const moved = income.filter((c) => c.category === SAVINGS).reduce((s, c) => s + c.amount, 0)
+  const sources = income.filter((c) => c.category !== SAVINGS).map((c) => ({ category: c.category, amount: c.amount }))
+  if (carry) sources.unshift({ category: CARRY, amount: carry })
+  const savings = Math.min(moved, Math.max(0, spend))
+  return { sources, in: total.income - moved + carry, out: spend - savings, savings, savingsLeft: moved - savings, others: left - (total.income + carry - spend) }
+}

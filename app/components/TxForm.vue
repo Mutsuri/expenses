@@ -4,12 +4,12 @@ import { cardBill, cardFundCategory, cardPayCategory } from '#shared/utils/card'
 import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
-import { fundItemIds, fundStatementOf, withFundItems } from '#shared/utils/funding'
-import { cardReserve, isCardFund, isCardPay, isCash, isCredit, isSplitPocket, joinPockets, pocketsOf, resolvePocket, statementOfDate, toPocketParts, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
+import { cardFunding, fundItemIds, fundStatementOf, incomeItemOf, withFundItems, withSavings } from '#shared/utils/funding'
+import { cardReserve, isCardFund, isCardPay, isCardPayer, isCash, isCredit, isFromSavings, isSplitPocket, joinPockets, pocketsOf, resolvePocket, statementOfDate, toPocketParts, type Account, type Refund, type Transaction, type TxKind } from '#shared/utils/stats'
 import { bankById } from '#shared/utils/banks'
 
-// toAccountId: ปลายทางการโอนเริ่มต้น (เช่น กดชำระบัตรจากหน้าบัตรเครดิต)
-const props = defineProps<{ initial?: Transaction; accountId?: string; type?: TxKind; toAccountId?: string }>()
+// toAccountId: ปลายทางการโอนเริ่มต้น (เช่น กดชำระบัตรจากหน้าบัตรเครดิต), topUp: เติมเงินเข้าบัญชีจ่ายบัตร เลือกรายการที่ยังขาดไว้ให้
+const props = defineProps<{ initial?: Transaction; accountId?: string; type?: TxKind; toAccountId?: string; topUp?: boolean }>()
 // months: จดเป็นรายการผ่อน (เฉพาะรายจ่ายใหม่บนบัตรเครดิต), cashback: ยอด CashBack ที่ได้จากรายจ่ายนี้ (ไม่มี = ลบของเดิม)
 const emit = defineEmits<{ save: [value: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months?: number, cashback?: number] }>()
 const { state, funding, hasSalary, netTxs } = useStore()
@@ -25,20 +25,22 @@ const salaryId = state.accounts.find((a) => a.salary)?.id
 const type = ref<TxKind>(props.initial?.type ?? props.type ?? 'expense')
 const amount = ref(props.initial ? formatMoney(props.initial.amount).replace(/,/g, '') : '')
 const category = ref(props.initial?.category ?? CATEGORIES.expense[0]!.id)
-// ชำระบัตร: เริ่มจากบัญชีที่กันเงินไว้จ่ายบัตรมากที่สุด
+const payerId = (state.accounts as Account[]).find(isCardPayer)?.id
+// ชำระบัตร: เริ่มจากบัญชีจ่ายบัตรที่ตั้งไว้ ไม่ได้ตั้งใช้บัญชีที่กันเงินไว้จ่ายบัตรมากที่สุด
 function reservedFor(cardId?: string): string | undefined {
   const card = state.accounts.find((a) => a.id === cardId)
   if (!card || !isCredit(card)) return
+  if (payerId) return payerId
   const cardIds = new Set(state.accounts.filter(isCredit).map((a) => a.id))
   const list = state.accounts
     .filter((a) => !isCredit(a))
-    .map((a) => ({ id: a.id, kept: cardReserve(netTxs.value, new Set([a.id]), cardIds) }))
+    .map((a) => ({ id: a.id, kept: cardReserve(netTxs.value, new Set([a.id]), cardIds, funding.value) }))
     .sort((a, b) => b.kept - a.kept)
   return list[0]?.kept ? list[0].id : undefined
 }
 // โอน: เริ่มจากบัญชีรับเงินเดือน
 const accountId = ref(
-  props.initial?.accountId ?? props.accountId ?? reservedFor(props.toAccountId) ?? (type.value === 'transfer' ? (salaryId ?? state.accounts.find((a) => !isCredit(a))?.id) : undefined) ?? state.accounts[0]?.id ?? '',
+  props.initial?.accountId ?? props.accountId ?? reservedFor(props.toAccountId) ?? (type.value === 'transfer' ? (salaryId ?? state.accounts.find((a) => !isCredit(a) && a.id !== props.toAccountId)?.id) : undefined) ?? state.accounts[0]?.id ?? '',
 )
 const toAccountId = ref(props.initial?.toAccountId ?? props.toAccountId ?? '')
 const pocket = ref(props.initial?.pocket ?? '')
@@ -118,23 +120,49 @@ watch(
 // โอนเพื่อเอาไปจ่ายบัตร (เช่น บัญชีเงินเดือน → บัญชีรอง): นับรอบเดียวกับบิล ไม่ใช่รอบที่โอน
 const creditAccounts = computed(() => state.accounts.filter(isCredit))
 const forCard = ref(!!props.initial && isCardFund(props.initial))
+// จดใหม่: โอนเข้าบัญชีจ่ายบัตร = โอนไปจ่ายบัตร และติ๊กโอนไปจ่ายบัตร = เข้าบัญชีจ่ายบัตร (เปลี่ยนเองได้)
+let autoCard = false
+watch(
+  toAccountId,
+  (id, old) => {
+    if (props.initial || !payerId || type.value !== 'transfer') return
+    if (id === payerId && accountId.value !== payerId && !forCard.value) forCard.value = autoCard = true
+    else if (old === payerId && id !== payerId && autoCard) forCard.value = autoCard = false
+  },
+  { immediate: true },
+)
+function pickPayer() {
+  autoCard = false
+  if (forCard.value && !props.initial && payerId && accountId.value !== payerId) toAccountId.value = payerId
+}
+// เลือกบัตรเป็นปลายทางเอง: จ่ายจากบัญชีจ่ายบัตร (ถ้ายังไม่ได้เปลี่ยนบัญชีต้นทาง)
+const startAccount = accountId.value
+watch(toCredit, (on) => {
+  if (props.initial || props.accountId || !payerId) return
+  if (on && accountId.value === startAccount) accountId.value = payerId
+  else if (!on && accountId.value === payerId && toAccountId.value !== startAccount) accountId.value = startAccount
+})
 const fundCategory = computed(() =>
   props.initial && isCardFund(props.initial) ? props.initial.category : cardFundCategory(creditAccounts.value, state.transactions, date.value),
 )
 const fundStatement = computed(() => fundStatementOf(fundCategory.value))
 // เลือกรายการบนบัตรที่โอนก้อนนี้จ่าย (ไม่เลือกก็ได้) ยอดที่เหลือไม่นับโอนก้อนที่กำลังแก้
 const fundPicked = ref<string[]>(props.initial && isCardFund(props.initial) ? fundItemIds(props.initial.category) : [])
+// สถานะกันเงินโดยไม่นับรายการที่กำลังแก้
+const otherTxs = computed(() => (props.initial ? netTxs.value.filter((t) => t.id !== props.initial!.id) : netTxs.value))
+const otherFunding = computed(() => (props.initial ? cardFunding(otherTxs.value, state.accounts as Account[]) : funding.value))
 const fundList = computed(() => {
   if (type.value !== 'transfer' || !forCard.value) return []
   const mine = new Map((props.initial ? funding.value.byFund.get(props.initial.id) : undefined)?.map((p) => [p.item.tx.id, p.amount]))
-  return [...funding.value.items.values()]
+  return [...otherFunding.value.items.values()]
     .filter((i) => i.need > 0 && statementOfDate(i.tx.date) === fundStatement.value)
     .map((i) => ({
       id: i.tx.id,
       name: i.tx.note || categoryById('expense', i.tx.category).name,
       card: state.accounts.find((a) => a.id === i.tx.accountId)?.name ?? '',
       date: i.tx.date,
-      left: i.need - i.funded + (mine.get(i.tx.id) ?? 0),
+      // เงินที่กันไว้ในบัญชีต้นทางอยู่แล้ว (เช่น ขายของเก่าได้มา) โอนต่อไปบัญชีจ่ายบัตรได้
+      left: Math.max(i.need - i.funded + (i.held.get(accountId.value) ?? 0), mine.get(i.tx.id) ?? 0),
     }))
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
 })
@@ -147,6 +175,56 @@ function toggleFund(id: string) {
   if (!props.initial) amount.value = fundSum.value ? formatMoney(fundSum.value).replace(/,/g, '') : ''
   error.value = ''
 }
+
+// เติมเงินเข้าบัญชีจ่ายบัตร: เลือกทุกรายการที่ยังขาด และใส่ยอดให้ (เปลี่ยนบัญชีต้นทางแล้วคิดใหม่ ถ้ายังไม่ได้แก้เอง)
+if (props.topUp && !props.initial) {
+  forCard.value = true
+  let filled = ''
+  let picked = ''
+  watch(
+    accountId,
+    () => {
+      if (amount.value !== filled || fundPicked.value.join() !== picked) return
+      fundPicked.value = fundList.value.filter((i) => i.left > 0).map((i) => i.id)
+      picked = fundPicked.value.join()
+      amount.value = filled = fundSum.value ? formatMoney(fundSum.value).replace(/,/g, '') : ''
+    },
+    { immediate: true },
+  )
+}
+
+// โอนออกจากบัญชีเงินเดือนไปซื้อของ: หักจากเงินเดิม ไม่เป็นรายจ่ายของรอบ
+const savings = ref(!!props.initial && isFromSavings(props.initial))
+const canSavings = computed(() => type.value === 'transfer' && !pocketMove.value && !toCredit.value && !!state.accounts.find((a) => a.id === accountId.value)?.salary)
+
+// รายรับที่เอาไปจ่ายของบนบัตร เช่น ขายของเก่าไปซื้อของใหม่ ('' = ไม่ได้เอาไปจ่าย)
+const incomeItem = ref(props.initial ? incomeItemOf(props.initial) : '')
+const incomeForCard = ref(!!incomeItem.value)
+const incomeItems = computed(() => {
+  const account = state.accounts.find((a) => a.id === accountId.value)
+  if (type.value !== 'income' || !account || isCredit(account) || isCash(account)) return []
+  const statement = fundStatementOf(cardFundCategory(creditAccounts.value as Account[], state.transactions as Transaction[], date.value))
+  return [...otherFunding.value.items.values()]
+    .filter((i) => i.need > 0 && (statementOfDate(i.tx.date) === statement || i.tx.id === incomeItem.value))
+    .sort((a, b) => (a.tx.date < b.tx.date ? 1 : a.tx.date > b.tx.date ? -1 : b.tx.createdAt - a.tx.createdAt))
+    .map((i) => ({ id: i.tx.id, need: i.need, name: `${i.tx.note || categoryById('expense', i.tx.category).name} · ${formatMoney(i.need)}` }))
+})
+const incomePicked = computed(() => (incomeForCard.value ? incomeItems.value.find((i) => i.id === incomeItem.value) : undefined))
+// ลองนับรายรับก้อนนี้เข้าไป แล้วดูว่าของชิ้นนั้นยังขาดอีกเท่าไร
+const incomeLeft = computed(() => {
+  const v = parseMoney(amount.value)
+  if (!v || !incomePicked.value) return null
+  const draft: Transaction = {
+    id: 'draft', createdAt: 0, updatedAt: 0, ...props.initial, type: 'income', amount: v, category: category.value, note: '', date: date.value,
+    accountId: accountId.value, refunds: [{ accountId: accountId.value, amount: v, forItem: incomePicked.value.id }],
+  }
+  const f = cardFunding([...otherTxs.value, draft], state.accounts as Account[])
+  const item = f.items.get(incomePicked.value.id)!
+  return { used: f.income.get(draft.id)?.amount ?? 0, left: item.need - item.funded }
+})
+watch(incomeForCard, (on) => {
+  if (on && !incomeItems.value.some((i) => i.id === incomeItem.value)) incomeItem.value = incomeItems.value[0]?.id ?? ''
+})
 
 // ผ่อน: เฉพาะตอนจดรายจ่ายใหม่บนบัตรเครดิต (งวดที่สร้างแล้วแก้ทีละงวด)
 const installment = ref(false)
@@ -272,7 +350,8 @@ function submit() {
     if (!toAccountId.value || !targets.value.some((a) => a.id === toAccountId.value)) return (error.value = 'เลือกบัญชีปลายทาง')
     if (pocketMove.value && toPocket.value === pocket.value) return (error.value = 'เลือกกระเป๋าปลายทางให้ต่างจากต้นทาง')
     if (splitting && splitLeft.value) return (error.value = `แบ่งเข้ากระเป๋า${splitLeft.value > 0 ? 'ขาด' : 'เกิน'} ${formatMoney(Math.abs(splitLeft.value))}`)
-    const category = pocketMove.value ? 'transfer' : toCredit.value ? payCategory.value : forCard.value && creditAccounts.value.length ? withFundItems(fundCategory.value, fundChosen.value.map((i) => i.id)) : 'transfer'
+    const base = pocketMove.value ? 'transfer' : toCredit.value ? payCategory.value : forCard.value && creditAccounts.value.length ? withFundItems(fundCategory.value, fundChosen.value.map((i) => i.id)) : 'transfer'
+    const category = canSavings.value ? withSavings(base, savings.value) : base
     return emit('save', {
       type: 'transfer', amount: value, category, accountId: accountId.value, toAccountId: toAccountId.value,
       date: date.value, note: note.value.trim(), shared: undefined, refunds: undefined,
@@ -302,6 +381,9 @@ function submit() {
         refunds.push(r2)
       }
     }
+  }
+  if (incomePicked.value) {
+    refunds.push({ accountId: accountId.value, ...(accountPockets.value.length ? { pocket: pocket.value } : {}), amount: value, forItem: incomePicked.value.id })
   }
   // toAccountId: undefined ล้างค่าเดิมเมื่อแก้รายการโอนเป็นรายรับ/รายจ่าย
   emit(
@@ -429,9 +511,16 @@ function submit() {
         <p v-else-if="toCredit" class="mx-1 mt-1.5 text-[13px] text-muted">
           💳 ชำระบิลสรุปยอด {{ payStatement ? formatDay(payStatement) : '' }} · นับเป็นรายจ่ายรอบเดียวกับที่รูดบัตร ไม่นับในรอบที่จ่าย
         </p>
-        <template v-else-if="creditAccounts.length && !pocketMove">
+        <template v-if="canSavings">
           <label class="mt-2.5 flex cursor-pointer items-center gap-2.5">
-            <input v-model="forCard" type="checkbox" class="size-[22px] flex-none accent-accent">
+            <input v-model="savings" type="checkbox" class="size-[22px] flex-none accent-accent">
+            <b>ซื้อของ (หักจากเงินเดิม)</b>
+          </label>
+          <p v-if="savings" class="mx-1 mt-1.5 text-[13px] text-muted">แยกจากรายจ่ายของรอบนี้ ไม่เอาไปหักกับเงินที่ได้มา ยอดคงเหลือของบัญชีลดตามปกติ</p>
+        </template>
+        <template v-if="creditAccounts.length && !pocketMove && !toCredit">
+          <label class="mt-2.5 flex cursor-pointer items-center gap-2.5">
+            <input v-model="forCard" type="checkbox" class="size-[22px] flex-none accent-accent" @change="pickPayer">
             <b>โอนไปจ่ายบัตรเครดิต</b>
           </label>
           <p v-if="forCard" class="mx-1 mt-1.5 text-[13px] text-muted">
@@ -466,6 +555,22 @@ function submit() {
               <span v-if="fundDiff" class="text-accent">ยอดโอน{{ fundDiff > 0 ? 'เกิน' : 'ขาด' }} {{ formatMoney(Math.abs(fundDiff)) }}</span>
             </div>
           </div>
+        </template>
+      </div>
+      <div v-if="incomeItems.length" class="field">
+        <label class="flex cursor-pointer items-center gap-2.5">
+          <input v-model="incomeForCard" type="checkbox" class="size-[22px] flex-none accent-accent">
+          <b>เอาไปจ่ายของที่รูดบัตร</b>
+        </label>
+        <template v-if="incomeForCard">
+          <select v-model="incomeItem" class="mt-2 w-full rounded-xl bg-card-2 px-3.5 py-2.5 outline-none" aria-label="จ่ายของรายการไหน">
+            <option v-for="i in incomeItems" :key="i.id" :value="i.id">{{ i.name }}</option>
+          </select>
+          <p v-if="incomePicked && incomeLeft" class="mx-1 mt-1.5 text-[13px] tabular-nums text-muted">
+            ราคา {{ formatMoney(incomePicked.need) }} · ใช้เงินก้อนนี้ {{ formatMoney(incomeLeft.used) }} ·
+            <b v-if="incomeLeft.left" class="text-accent">ต้องโอนเพิ่มอีก {{ formatMoney(incomeLeft.left) }}</b><b v-else class="text-income">✓ กันเงินครบแล้ว</b>
+          </p>
+          <p v-else class="mx-1 mt-1.5 text-[13px] text-muted">เช่น ขายของเก่าแล้วเอาเงินไปซื้อของใหม่ ยังนับเป็นรายรับตามเดิม</p>
         </template>
       </div>
       <div v-if="canCashback" class="field">

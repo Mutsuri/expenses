@@ -7,7 +7,7 @@ import { formatCycleLong, formatCycleShort, formatMoney } from '#shared/utils/fo
 import { balanceOf, cardReserve, inOverview, involves, isCredit, pocketBalance, pocketsOf } from '#shared/utils/stats'
 
 const KEY = 'expenses.seenCycle'
-const { state, netTxs, cycleSettings } = useStore()
+const { state, netTxs, cycleSettings, funding } = useStore()
 const today = todayISO()
 const current = computed(() => cycleOf(today, cycleSettings.value))
 
@@ -44,7 +44,7 @@ const rows = computed(() =>
         bankId: a.bankId,
         name: a.name || bankById(a.bankId).name,
         amount: balanceOf(a, txs),
-        reserve: cardReserve(opening.value, new Set([a.id]), cardIds.value),
+        reserve: cardReserve(opening.value, new Set([a.id]), cardIds.value, funding.value),
         pockets: pocketsOf(a).map((p) => {
           const now = pocketBalance(a, txs, p.id)
           const out = moves.find((t) => t.pocket === p.id)
@@ -58,7 +58,7 @@ const rows = computed(() =>
 // ตรงกับจากเดือนที่แล้วของภาพรวม: ไม่รวมบัญชีเงินเดือน เงินสด และเงินที่กันไว้จ่ายบัตร
 const total = computed(() => {
   const ids = new Set(state.accounts.filter(inOverview).map((a) => a.id))
-  return rows.value.reduce((sum, r) => sum + r.amount, 0) - cardReserve(opening.value, ids, cardIds.value)
+  return rows.value.reduce((sum, r) => sum + r.amount, 0) - cardReserve(opening.value, ids, cardIds.value, funding.value)
 })
 const show = computed(() => seen.value !== null && seen.value < current.value.key)
 const prevLabel = computed(() => formatCycleShort(shiftCycle(current.value.key, -1, cycleSettings.value).key))

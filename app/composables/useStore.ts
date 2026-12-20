@@ -5,7 +5,7 @@ import { cardFunding } from '#shared/utils/funding'
 import { DEFAULT_HOLIDAYS } from '#shared/utils/holidays'
 import { installmentOf, planInstallments } from '#shared/utils/installment'
 import { DEFAULT_OWNER, usesSalary } from '#shared/utils/users'
-import { cardPayCover, ignoreCashShare, involves, isCash, type Account, type Transaction } from '#shared/utils/stats'
+import { cardPayCover, ignoreCashShare, involves, isCash, withCardPayer, type Account, type Transaction } from '#shared/utils/stats'
 import { withSweeps } from '#shared/utils/sweep'
 import { mergeRemote, mergeSettings, type Settings, type SyncResponse, type Tombstone } from '#shared/utils/sync'
 
@@ -172,6 +172,13 @@ function clearSalary(exceptId: string, now: number) {
   }
 }
 
+/** บัญชีจ่ายบัตรมีได้บัญชีเดียว */
+function clearCardPayer(exceptId: string, now: number) {
+  for (const a of state.accounts) {
+    if (a.id !== exceptId && a.pockets?.some((p) => p.forCards)) Object.assign(a, { pockets: withCardPayer(a.pockets, false), updatedAt: now })
+  }
+}
+
 function touchSettings() {
   state.settings.updatedAt = Date.now()
   onLocalChange()
@@ -207,6 +214,7 @@ export function useStore() {
       const id = newId()
       const now = Date.now()
       if (a.salary) clearSalary(id, now)
+      if (a.pockets?.some((p) => p.forCards)) clearCardPayer(id, now)
       state.accounts.push({ ...a, id, createdAt: now, updatedAt: now })
       onLocalChange()
       return id
@@ -216,6 +224,7 @@ export function useStore() {
       if (!a) return
       const now = Date.now()
       if (patch.salary) clearSalary(id, now)
+      if (patch.pockets?.some((p) => p.forCards)) clearCardPayer(id, now)
       Object.assign(a, patch, { updatedAt: now })
       onLocalChange()
     },

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { withFundItems, withSavings, cardFunding } from '../shared/utils/funding'
-import { cardTopUp, cycleFlow, cycleMoney, uptoCycle } from '../shared/utils/money'
+import { cardPass, cardTopUp, cycleFlow, cycleMoney, saleForCard, uptoCycle } from '../shared/utils/money'
 import {
-  accountRest, cardOwnSpend, cardPayCover, carryTransfers, ignoreCashShare, inCycle, inOverview, isCardPayer, isCash, isCredit, overview, pocketsOf, totalSpend, unpaidBefore, withCardPayer,
+  accountRest, accountSummary, cardOwnSpend, cardPayCover, carryTransfers, ignoreCashShare, inCycle, inOverview, isCardPayer, isCash, isCredit, overview, pocketsOf, totalSpend, unpaidBefore, withCardPayer,
   type Account, type Transaction,
 } from '../shared/utils/stats'
 
@@ -87,6 +87,37 @@ describe('ภาพรวม: เงินเข้า − เงินออก
     expect(page([salary, back]).flow).toMatchObject({ out: 400_00, others: 0 })
     const cash = { ...meal, refunds: [{ accountId: 'cash', amount: 600_00 }] }
     expect(page([salary, cash]).flow).toMatchObject({ out: 1000_00, others: 0 })
+  })
+})
+
+describe('เงินที่แค่ผ่านบัญชีไปจ่ายบัตร', () => {
+  const sale = tx({ type: 'income', category: 'other-inc', amount: 5000_00, refunds: [{ accountId: 'k', amount: 5000_00, forItem: 'g' }] })
+  const buy = tx({ type: 'transfer', category: withSavings('transfer', true), accountId: 'sal', toAccountId: 'k', amount: 8500_00 })
+  const move = (amount: number) => tx({ type: 'transfer', category: withFundItems('card-fund@2026-12-25', ['g']), accountId: 'k', toAccountId: 's', amount })
+  const pass = (txs: Transaction[]) => cardPass(accountSummary(accounts[1]!, txs, c, new Set(['sal'])), saleForCard(txs, 'k', cardFunding(txs, accounts)))
+
+  it('โอนต่อไปจ่ายบัตรแล้ว หักออกเท่ากันทั้งสองฝั่ง ที่โอนเกินมาจากเงินในบัญชีเอง', () => {
+    expect(pass([salary, gadget, sale, buy, move(13500_00)])).toEqual({ saleIn: 5000_00, savingsIn: 8500_00, sale: 5000_00, savings: 8500_00, relay: 0, total: 13500_00 })
+    expect(pass([salary, gadget, sale, buy, move(13500_00), move(700_00)]).total).toBe(13500_00)
+  })
+
+  it('ยังไม่โอนหรือโอนบางส่วน นับเฉพาะส่วนที่ออกไปแล้ว', () => {
+    expect(pass([salary, gadget, sale, buy])).toMatchObject({ saleIn: 5000_00, savingsIn: 8500_00, total: 0 })
+    expect(pass([salary, gadget, sale, buy, move(6000_00)])).toMatchObject({ sale: 5000_00, savings: 1000_00, total: 6000_00 })
+  })
+
+  it('ของกินของใช้บนบัตรที่โอนจากเงินรอบนี้ นับเป็นจ่าย ส่วนที่รับมาโอนต่อไม่นับ', () => {
+    const meal = tx({ accountId: 'c', amount: 700_00 })
+    const eat = tx({ type: 'transfer', category: withFundItems('card-fund@2026-12-25', [meal.id]), accountId: 'k', toAccountId: 's', amount: 700_00 })
+    const txs = [salary, lunch, gadget, sale, buy, move(13500_00), meal, eat]
+    const s = accountSummary(accounts[1]!, txs, c, new Set(['sal']))
+    expect(s.expense - pass(txs).total).toBe(500_00 + 700_00)
+    const first = tx({ type: 'transfer', category: withFundItems('card-fund@2026-12-25', ['g']), accountId: 's', toAccountId: 'k', amount: 13500_00 })
+    expect(pass([salary, gadget, first, move(13500_00)])).toMatchObject({ relay: 13500_00, total: 13500_00 })
+  })
+
+  it('ขายของที่ไม่ได้ผูกกับบัตร ยังเป็นรายรับปกติ', () => {
+    expect(pass([salary, gadget, { ...sale, refunds: undefined }, move(5000_00)])).toMatchObject({ saleIn: 0, total: 0 })
   })
 })
 

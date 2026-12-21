@@ -1,37 +1,41 @@
 <script setup lang="ts">
-// รับ | จ่าย | เหลือรอบนี้ ของบัญชี แยกเงินโอนไปจ่ายบัตรและเงินได้คืนเป็นช่องของตัวเอง
-// เหลือรอบนี้ = รับ + ได้คืน + รับไว้จ่ายบัตร − จ่าย − โอนไปจ่ายบัตร (ซื้อของที่หักจากเงินเดิมไม่นับ)
+// รับ | จ่าย | เหลือรอบนี้ ของบัญชี เงินได้คืนเป็นช่องของตัวเอง
+// โอนไปจ่ายบัตรด้วยเงินของรอบนี้ (ค่าข้าว ของใช้) นับเป็นจ่าย ส่วนเงินที่แค่ผ่านบัญชีไปจ่ายบัตร (cardPass) ไม่อยู่ทั้งในรับและจ่าย
+// เหลือรอบนี้ = รับ + ได้คืน + รับไว้จ่ายบัตร − จ่าย (ซื้อของที่หักจากเงินเดิมไม่นับ)
+import { cardPass } from '#shared/utils/money'
 import { fundOf, type AccountRest, type CycleSummary } from '#shared/utils/stats'
 
-// rest: ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ, fromLast: เงินเดือนที่แล้วที่รับโอนมา (อยู่ในรายรับแล้ว แยกออกมาให้เห็น)
-const props = withDefaults(defineProps<{ summary: CycleSummary; fromLast?: number; rest?: AccountRest; showNet?: boolean }>(), {
+// rest: ส่วนที่ทำให้เหลือรอบนี้ตรงกับคงเหลือ, fromLast: เงินเดือนที่แล้วที่รับโอนมา (หักออกจากรับ ไม่แสดงบนการ์ด ดูได้ในหน้าบัญชี), sale: รายรับที่ผูกไว้จ่ายของบนบัตร
+const props = withDefaults(defineProps<{ summary: CycleSummary; fromLast?: number; sale?: number; rest?: AccountRest; showNet?: boolean }>(), {
   fromLast: 0,
+  sale: 0,
   rest: () => ({ remain: 0, bill: 0, advance: 0 }),
 })
 const fund = computed(() => fundOf(props.summary))
+const pass = computed(() => cardPass(props.summary, props.sale))
 const net = computed(() => props.rest.remain + props.rest.bill + props.summary.net + props.summary.refunded - props.rest.advance)
 const main = computed(() => {
-  const income = { label: 'รับ', value: props.summary.income - fund.value.in - props.fromLast, color: 'text-income' }
-  const last = { label: 'จากเดือนที่แล้ว', value: props.fromLast + props.rest.remain + props.rest.bill, color: 'text-income' }
-  const expense = { label: 'จ่าย', value: props.summary.expense - fund.value.out, color: 'text-expense' }
-  const list = [last, income, expense].filter((x) => x.value)
-  return list.length || allExtras.value.length || props.summary.savings ? list : [income, expense]
+  const income = { label: 'รับ', value: props.summary.income - fund.value.in - props.fromLast - pass.value.saleIn - pass.value.savingsIn, color: 'text-income' }
+  const expense = { label: 'จ่าย', value: props.summary.expense - pass.value.total, color: 'text-expense' }
+  const list = [income, expense].filter((x) => x.value)
+  return list.length || allExtras.value.length || props.summary.savings || pass.value.total ? list : [income, expense]
 })
 const allExtras = computed(() =>
   [
-    { label: 'รับไว้จ่ายบัตร', value: fund.value.in, color: 'text-accent' },
+    { label: 'เงินเดิมไว้ซื้อของ', value: pass.value.savingsIn - pass.value.savings, color: 'text-accent' },
+    { label: 'รับไว้จ่ายบัตร', value: fund.value.in - pass.value.relay + pass.value.saleIn - pass.value.sale, color: 'text-accent' },
     { label: 'คืนเงิน/ช่วยออก', value: props.summary.refunded, color: 'text-share' },
-    { label: 'โอนไปจ่ายบัตร', value: fund.value.out, color: 'text-accent' },
   ].filter((x) => x.value),
 )
 // เหลือรอบนี้แสดงเฉพาะบัญชีที่ต่างจากคงเหลือ (บัญชีเงินเดือน) และมีรายจ่ายแล้ว
 const hasOut = computed(() => props.showNet && !!props.summary.expense)
-// จากเดือนที่แล้ว รับ จ่าย ยอดเสริม = เหลือรอบนี้ แล้วปิดด้วยซื้อของจากเงินเดิม (ไม่อยู่ในเหลือรอบนี้)
+// รับ จ่าย ยอดเสริม = เหลือรอบนี้ แล้วปิดด้วยซื้อของจากเงินเดิม และเงินที่แค่ผ่านไปจ่ายบัตร (ไม่อยู่ในเหลือรอบนี้)
 const columns = computed(() => [
   ...main.value,
   ...allExtras.value,
   ...(hasOut.value ? [{ label: 'เหลือรอบนี้', value: net.value, color: net.value < 0 ? 'text-expense' : '' }] : []),
   ...(props.summary.savings ? [{ label: 'ซื้อของ (เงินเดิม)', value: props.summary.savings, color: 'text-accent' }] : []),
+  ...(pass.value.total ? [{ label: 'ผ่านไปจ่ายบัตร', value: pass.value.total, color: 'text-muted' }] : []),
 ])
 </script>
 

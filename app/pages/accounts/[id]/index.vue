@@ -6,9 +6,10 @@ import { formatCycleShort, formatDay, formatMoney } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { CARD_FUND, CARD_PAY, CARRY, REIMBURSE, SAVINGS, TRANSFER_IN, TRANSFER_OUT, type TxType } from '#shared/utils/categories'
 import { nettedCashback } from '#shared/utils/cashback'
+import { cardPass, saleForCard } from '#shared/utils/money'
 import { isCardPayer, accountCategoryOf, accountRest, accountSummary, balanceOf, billPocket, carryParts, carrySources, carrySpent, carryTransfers, EXTRA_INCOME, inCycle, involves, isCardPay, isCash, isPocketMove, isCredit, isReimburse, pocketAmount, pocketBalance, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, summarize, touchesPocket, txDate, txInPocket, type Account, type Transaction } from '#shared/utils/stats'
 
-const { state, netTxs, ownTxs, cover, cycleSettings } = useStore()
+const { state, netTxs, ownTxs, cover, cycleSettings, funding } = useStore()
 const route = useRoute()
 const id = route.params.id as string
 
@@ -136,6 +137,8 @@ const carryFrom = computed(() => {
   const list = carrySources(account.value as Account, carryHere.value, lastInTxs.value, nameOf)
   return list.length > 1 ? list : []
 })
+// เงินที่แค่ผ่านบัญชีนี้ไปจ่ายบัตร ไม่นับเป็นรายรับหรือรายจ่าย (ตามกระเป๋าที่เลือก)
+const pass = computed(() => cardPass(breakdown.value, credit.value ? 0 : saleForCard(pocketTxs.value, id, funding.value)))
 // รายรับมาจากไหน: เงินเดือน / เงินเหลือเดือนที่แล้วที่โอนมา / โอนอื่น / รับไว้จ่ายบัตร / อื่น ๆ (มีอย่างเดียวไม่ต้องแจกแจง)
 const incomeParts = computed(() => {
   const a = account.value
@@ -149,12 +152,12 @@ const incomeParts = computed(() => {
   const from = !pocketFilter.value ? carryFrom.value : moved ? [{ label: 'เหลือเดิมในกระเป๋า', value: last + had - moved }, ...pocketMoved.value].filter((x) => x.value) : []
   const parts: { label: string; value: number; from?: { label: string; value: number }[] }[] = [
     { label: 'เงินเดือน', value: of('salary') },
-    { label: 'เงินเดิมไว้ซื้อของ', value: of(SAVINGS) },
+    { label: 'เงินเดิมไว้ซื้อของ', value: of(SAVINGS) - pass.value.savings },
     { label: 'จากเดือนที่แล้ว', value: last + had, from },
     { label: 'รับโอนอื่น', value: of(TRANSFER_IN) - last },
-    { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) },
+    { label: 'รับไว้จ่ายบัตร', value: of(CARD_FUND) - pass.value.relay + pass.value.saleIn - pass.value.sale },
   ]
-  const list = [...parts, { label: 'อื่น ๆ', value: s.income + had - parts.reduce((sum, p) => sum + p.value, 0) }].filter((p) => p.value)
+  const list = [...parts, { label: 'อื่น ๆ', value: s.income + had - pass.value.total - parts.reduce((sum, p) => sum + p.value, 0) }].filter((p) => p.value)
   return list.length > 1 || list.some((p) => p.label !== 'เงินเดือน' && p.label !== 'อื่น ๆ') ? list : []
 })
 
@@ -372,7 +375,7 @@ function pickCycle(key: string) {
         <template v-if="tab === 'list'">
           <CycleNav v-model="cycleKey" />
           <div class="h-2.5" />
-          <SummaryCard :row="{ ...row, summary: breakdown }" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="pocketCarry" :income-parts="incomeParts" />
+          <SummaryCard :row="{ ...row, summary: breakdown }" :credit="credit" :netted="credit ? nettedCashback(cycleTxs, new Set([id])) : 0" :carry="pocketCarry" :pass="pass.total" :income-parts="incomeParts" />
         </template>
 
         <template v-else>

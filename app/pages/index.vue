@@ -4,9 +4,10 @@ import { cycleOf, daysBetween, shiftCycle } from '#shared/utils/cycle'
 import { formatDay, formatWeekdayYear } from '#shared/utils/format'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
+import { saleForCard } from '#shared/utils/money'
 import { accountRest, accountSummary, balanceOf, inCycle, involves, isCash, isCredit, pocketBalance, pocketsOf, receivedFromCarry, type Account } from '#shared/utils/stats'
 
-const { state, netTxs, ownTxs, cover, hasSalary, cycleSettings, today } = useStore()
+const { state, netTxs, ownTxs, cover, funding, hasSalary, cycleSettings, today } = useStore()
 const { displayName } = useAuth()
 
 const todayParts = computed(() => {
@@ -35,6 +36,7 @@ const accounts = computed(() =>
         ...a, credit, bill, balance: balanceOf(a, txs),
         cashback: credit ? sum.income + nettedCashback(cycleTxs, new Set([a.id])) : 0,
         cycle: sum,
+        sale: saleForCard(cycleTxs, a.id, funding.value),
         rest: accountRest(a as Account, txs, cycle.value, salaryIds.value, sum),
         fromLast: credit || a.salary ? 0 : receivedFromCarry(a as Account, state.accounts as Account[], netTxs.value, cycle.value, salaryIds.value),
         pockets: pocketsOf(a).map((p) => ({ ...p, balance: pocketBalance(a, txs, p.id) })),
@@ -150,7 +152,7 @@ const cardsCurrent = computed(() => cards.value.reduce((s, a) => s + (a.bill?.cu
                 <div class="text-[17px] font-bold tabular-nums"><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="a.balance" /></div>
               </div>
             </div>
-            <AccountFlow v-if="!a.credit" :summary="a.cycle" :from-last="a.fromLast" :rest="a.rest" :show-net="!!a.salary" />
+            <AccountFlow v-if="!a.credit" :summary="a.cycle" :from-last="a.fromLast" :sale="a.sale" :rest="a.rest" :show-net="!!a.salary" />
             <div v-if="a.pockets.length" class="mt-1.5 flex flex-wrap gap-1.5 sm:pl-14">
               <span v-for="p in a.pockets" :key="p.id" class="rounded-full bg-card-2 px-2 py-0.5 text-xs tabular-nums">
                 👛 {{ p.name }} <b><template v-if="a.salary && salaryHidden">{{ MASK }}</template><CountUp v-else :value="p.balance" /></b>

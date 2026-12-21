@@ -1,6 +1,6 @@
 // ตัวเลขหลักของภาพรวม: เหลือใช้ได้จริง = เงินในบัญชี − ที่ต้องจ่ายบัตร = เงินเข้า − เงินออก (± เงินที่ออกแทนคนอื่น)
 import { CARRY, SAVINGS } from './categories'
-import { balanceOf, cardReserve, txDate, type Account, type CycleSummary, type Earmarks, type Transaction } from './stats'
+import { balanceOf, cardReserve, fundOf, txDate, type Account, type CycleSummary, type Earmarks, type Transaction } from './stats'
 
 export interface CycleMoney {
   /** เงินในบัญชีภาพรวม ณ สิ้นรอบ (รวมที่กันไว้จ่ายบัตร) */
@@ -44,6 +44,32 @@ export function cardTopUp(payer: Account, cards: readonly Account[], past: Trans
   const kept = Math.max(0, Math.min(reserved, balanceOf(payer, past)))
   const need = Math.max(0, money.cardDue - kept)
   return { kept, need, elsewhere: Math.min(need, Math.max(0, money.reserve - reserved)) }
+}
+
+/** เงินที่เข้าบัญชีเพื่อจ่ายบัตรอยู่แล้ว (ขายของไปจ่ายของบนบัตร เงินเดิมไว้ซื้อของ) ไม่ใช่รายรับไว้ใช้ */
+export interface CardPass {
+  saleIn: number
+  savingsIn: number
+  /** ส่วนที่โอนต่อไปจ่ายบัตรแล้ว = แค่ผ่านบัญชีนี้ หักออกจากทั้งฝั่งรับและฝั่งโอนไปจ่ายบัตร */
+  sale: number
+  savings: number
+  /** รับไว้จ่ายบัตรจากบัญชีอื่นแล้วโอนต่อ */
+  relay: number
+  total: number
+}
+
+/** รายรับในบัญชีที่ผูกไว้จ่ายของบนบัตร (txs = รายการของรอบ) */
+export const saleForCard = (txs: Transaction[], accountId: string, earmarks?: Earmarks): number =>
+  txs.reduce((s, t) => (t.type === 'income' && t.accountId === accountId ? s + Math.min(t.amount, earmarks?.income.get(t.id)?.amount ?? 0) : s), 0)
+
+export function cardPass(s: CycleSummary, sales: number): CardPass {
+  const savingsIn = s.byCategory.find((c) => c.type === 'income' && c.category === SAVINGS)?.amount ?? 0
+  // ไม่เกินรายรับที่นับในรอบ (รอบก่อนเปิดบัญชีไม่มียอด)
+  const saleIn = Math.min(sales, Math.max(0, s.income - savingsIn - fundOf(s).in))
+  const sale = Math.min(saleIn, fundOf(s).out)
+  const savings = Math.min(savingsIn, fundOf(s).out - sale)
+  const relay = Math.min(fundOf(s).in, fundOf(s).out - sale - savings)
+  return { saleIn, savingsIn, sale, savings, relay, total: sale + savings + relay }
 }
 
 export interface CycleFlow {

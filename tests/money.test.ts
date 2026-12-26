@@ -67,6 +67,14 @@ describe('ภาพรวม: เงินเข้า − เงินออก
     expect(money.left).toBe(8200_00)
   })
 
+  it('รอบก่อนใช้เกิน นับเป็นเงินออก ไม่ใช่เงินเข้าติดลบ', () => {
+    const old = tx({ accountId: 'c', amount: 1900_00, date: '2026-11-10' })
+    const { money, flow } = page([old, salary, lunch])
+    expect(flow).toMatchObject({ in: 8000_00, out: 1400_00, over: 900_00, others: 0 })
+    expect(flow.sources.map((s) => s.category)).toEqual(['salary'])
+    expect(flow.in - flow.out).toBe(money.left)
+  })
+
   it('โอนเงินมาจ่ายบิลหลังขึ้นรอบใหม่ นับเป็นของรอบที่รูด และยอดเหลือยกไปรอบถัดไปพอดี', () => {
     const next = { key: '2026-12', start: '2026-12-25', end: '2027-01-24' } as typeof c
     const fund = tx({ type: 'transfer', category: 'card-fund@2026-12-25', accountId: 'sal', toAccountId: 'k', amount: 6000_00, date: '2026-12-26' })

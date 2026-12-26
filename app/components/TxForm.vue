@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { cashbackIdOf } from '#shared/utils/cashback'
-import { cardBill, cardFundCategory, cardPayCategory } from '#shared/utils/card'
+import { billFits, cardBill, cardFundCategory, cardPayCategory } from '#shared/utils/card'
 import { CASHBACK, CATEGORIES, categoryById } from '#shared/utils/categories'
 import { todayISO } from '#shared/utils/cycle'
 import { formatDay, formatMoney, parseMoney } from '#shared/utils/format'
@@ -96,8 +96,8 @@ function fillSplit(id: string) {
 }
 const pocketMove = computed(() => type.value === 'transfer' && toAccountId.value === accountId.value)
 const toCredit = computed(() => isCredit(state.accounts.find((a) => a.id === toAccountId.value) ?? { bankId: '' }))
-// ชำระบัตร: บิลที่จ่าย (แก้รายการเดิมที่จ่ายบัตรใบเดิมคงบิลเดิมไว้)
-const keepPayCategory = computed(() => !!props.initial && isCardPay(props.initial) && props.initial.toAccountId === toAccountId.value)
+// ชำระบัตร: บิลที่จ่าย (แก้รายการเดิมที่จ่ายบัตรใบเดิมคงบิลเดิมไว้ ถ้าวันที่ยังตรงกับบิลนั้น)
+const keepPayCategory = computed(() => !!props.initial && isCardPay(props.initial) && props.initial.toAccountId === toAccountId.value && billFits(props.initial.category, date.value))
 const payCategory = computed(() => {
   if (!toCredit.value) return ''
   if (keepPayCategory.value) return props.initial!.category
@@ -143,7 +143,7 @@ watch(toCredit, (on) => {
   else if (!on && accountId.value === payerId && toAccountId.value !== startAccount) accountId.value = startAccount
 })
 const fundCategory = computed(() =>
-  props.initial && isCardFund(props.initial) ? props.initial.category : cardFundCategory(creditAccounts.value, state.transactions, date.value),
+  props.initial && isCardFund(props.initial) && billFits(props.initial.category, date.value) ? props.initial.category : cardFundCategory(creditAccounts.value, state.transactions, date.value),
 )
 const fundStatement = computed(() => fundStatementOf(fundCategory.value))
 // เลือกรายการบนบัตรที่โอนก้อนนี้จ่าย (ไม่เลือกก็ได้) ยอดที่เหลือไม่นับโอนก้อนที่กำลังแก้

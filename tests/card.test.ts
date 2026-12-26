@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardBill, cardFundCategory, cardPayCategory, lastStatement } from '../shared/utils/card'
+import { billFits, cardBill, cardFundCategory, cardPayCategory, lastStatement } from '../shared/utils/card'
 import { summarize, txDate, type Account, type Transaction } from '../shared/utils/stats'
 
 const card: Account = { id: 'c', bankId: 'credit', name: '', last4: '', openingBalance: 0, createdAt: 0, updatedAt: 0 }
@@ -47,11 +47,29 @@ describe('card statement', () => {
   })
 })
 
+describe('editing the date of a card transfer', () => {
+  it('keeps the bill only while the date can still pay it', () => {
+    expect(billFits('card-fund@2027-01-25', '2026-12-26')).toBe(true)
+    expect(billFits('card-fund@2027-01-25#x', '2026-12-24')).toBe(false)
+    expect(billFits('card-fund@2026-12-25', '2026-12-24')).toBe(true)
+    expect(billFits('card-pay@2026-12-25#savings', '2026-12-26')).toBe(true)
+    expect(billFits('card-pay@2026-11-25', '2026-12-26')).toBe(false)
+    expect(billFits('card-pay', '2026-12-26')).toBe(true)
+  })
+})
+
 describe('money moved to pay the card', () => {
   it('belongs to the same bill as the payment made that day', () => {
     const txs = [tx({ amount: 3_000_00, date: '2026-11-20' })]
     expect(cardFundCategory([card], txs, '2026-11-26')).toBe('card-fund@2026-11-25')
     expect(cardFundCategory([card], [], '2026-11-12')).toBe('card-fund@2026-11-25')
+  })
+
+  it('goes to the bill paid that same day, even when recorded after the payment', () => {
+    const txs = [tx({ amount: 3_000_00, date: '2026-11-20' }), pay(3_000_00, '2026-11-26')]
+    expect(cardFundCategory([card], txs, '2026-11-26')).toBe('card-fund@2026-11-25')
+    expect(cardFundCategory([card], txs, '2026-11-27')).toBe('card-fund@2026-12-25')
+    expect(cardFundCategory([card], [...txs, pay(500_00, '2026-12-05')], '2026-12-05')).toBe('card-fund@2026-12-25')
   })
 
   it('falls in the cycle of the bill, still counted as a transfer', () => {

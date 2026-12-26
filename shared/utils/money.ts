@@ -77,8 +77,10 @@ export interface CycleFlow {
   sources: { category: string; amount: number }[]
   /** ไม่รวมเงินเดิมที่โอนมาซื้อของ (ไม่ใช่รายรับ) */
   in: number
-  /** รายจ่ายที่ใช้เงินรอบนี้จ่าย = รายจ่ายทั้งหมด − savings */
+  /** ออกจากเงินรอบนี้ = รายจ่ายทั้งหมด − savings + over */
   out: number
+  /** รอบก่อนใช้เกิน (เงินยกมาติดลบ) ต้องเอาเงินรอบนี้ไปชดเชย จึงอยู่ฝั่งเงินออก ไม่ใช่เงินเข้าติดลบ */
+  over: number
   /** รายจ่ายส่วนที่จ่ายด้วยเงินเดิม */
   savings: number
   /** เงินเดิมที่โอนมาแล้วแต่ยังไม่ได้ใช้ */
@@ -92,7 +94,9 @@ export function cycleFlow(total: CycleSummary, carry: number, spend: number, lef
   const income = total.byCategory.filter((c) => c.type === 'income')
   const moved = income.filter((c) => c.category === SAVINGS).reduce((s, c) => s + c.amount, 0)
   const sources = income.filter((c) => c.category !== SAVINGS).map((c) => ({ category: c.category, amount: c.amount }))
-  if (carry) sources.unshift({ category: CARRY, amount: carry })
+  const had = Math.max(0, carry)
+  const over = had - carry
+  if (had) sources.unshift({ category: CARRY, amount: had })
   const savings = Math.min(moved, Math.max(0, spend))
-  return { sources, in: total.income - moved + carry, out: spend - savings, savings, savingsLeft: moved - savings, others: left - (total.income + carry - spend) }
+  return { sources, in: total.income - moved + had, out: spend - savings + over, over, savings, savingsLeft: moved - savings, others: left - (total.income + carry - spend) }
 }

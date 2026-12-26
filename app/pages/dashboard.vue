@@ -194,6 +194,22 @@ const spendItems = (type: TxType, category: string) => [
           <div class="mt-1 text-[15px]">
             <div class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">🏦</span><span class="flex-1">จ่ายจากบัญชี</span><span>{{ formatMoney(-spend.bank) }}</span><span class="w-3 flex-none" /></div>
             <div v-if="cards.length" class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">💳</span><span class="flex-1">รูดบัตร (ส่วนที่จ่ายเอง)</span><span>{{ formatMoney(-spend.card) }}</span><span class="w-3 flex-none" /></div>
+            <div v-if="flow.over">
+              <button type="button" class="flex w-full items-center gap-2.5 py-1.5 text-left" :aria-expanded="opened.has('out:over')" @click="toggle('out:over')">
+                <span class="w-6 flex-none text-center" aria-hidden="true">↩️</span>
+                <span class="min-w-0 flex-1">ชดเชยที่ใช้เกินรอบก่อน</span>
+                <span class="flex-none">{{ formatMoney(-flow.over) }}</span>
+                <span class="w-3 flex-none text-center text-muted transition-transform" :class="{ 'rotate-90': opened.has('out:over') }" aria-hidden="true">›</span>
+              </button>
+              <Transition name="expand">
+                <div v-if="opened.has('out:over')" class="mb-1.5 ml-[34px] divide-y divide-line rounded-xl bg-card-2 px-3 text-sm">
+                  <div v-for="(d, i) in carryDetails" :key="i" class="flex items-center justify-between gap-3 py-2">
+                    <span class="min-w-0"><span class="block truncate">{{ d.label }}</span><span v-if="d.sub" class="block truncate text-xs text-muted">{{ d.sub }}</span></span>
+                    <span class="flex-none">{{ formatMoney(d.value) }}</span>
+                  </div>
+                </div>
+              </Transition>
+            </div>
             <div v-if="flow.savings" class="flex items-center gap-2.5 py-1.5 text-muted"><span class="w-6 flex-none text-center" aria-hidden="true">🏷️</span><span class="flex-1">ส่วนที่จ่ายด้วย{{ savingsName }}</span><span>+{{ formatMoney(flow.savings) }}</span><span class="w-3 flex-none" /></div>
           </div>
           <div v-if="flow.savingsLeft" class="mt-2 flex items-center gap-2.5 border-t border-line pt-3 text-[15px]">

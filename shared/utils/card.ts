@@ -22,11 +22,27 @@ export function cardPayCategory(card: Account, txs: Transaction[], date: string)
   return `${CARD_PAY}@${b.due > 0 ? b.statement : b.periodEnd}`
 }
 
-/** หมวดของเงินที่โอนมาเพื่อจ่ายบัตร: บิลเดียวกับที่การชำระวันนั้นจะไปจ่าย (ทุกบัตรใช้วันสรุปยอดเดียวกัน) */
+/**
+ * หมวดของเงินที่โอนมาเพื่อจ่ายบัตร: บิลเดียวกับที่การชำระวันนั้นจะไปจ่าย (ทุกบัตรใช้วันสรุปยอดเดียวกัน)
+ * ไม่นับการชำระของวันนั้นเอง: เงินที่โอนมาวันเดียวกับที่จ่ายบิลคือเงินของบิลนั้น จะจดก่อนหรือหลังชำระก็ได้
+ */
 export function cardFundCategory(cards: Account[], txs: Transaction[], date: string): string {
-  const bills = cards.map((c) => cardBill(c, txs, date))
+  const before = txs.filter((t) => !isCardPay(t) || t.date !== date)
+  const bills = cards.map((c) => cardBill(c, before, date))
   const statement = bills.some((b) => b.due > 0) ? lastStatement(date) : (bills[0]?.periodEnd ?? lastStatement(date))
   return `${CARD_FUND}@${statement}`
+}
+
+/**
+ * แก้รายการเดิม: บิลที่ผูกไว้ยังใช้ได้กับวันที่ date ไหม (บิลที่สรุปล่าสุด หรือรอบที่กำลังใช้)
+ * เปลี่ยนวันที่ข้ามรอบบิลแล้วต้องเลือกบิลใหม่. รายการเก่าที่ไม่ได้เก็บวันสรุปยอดคิดจากวันที่อยู่แล้ว
+ */
+export function billFits(category: string, date: string): boolean {
+  const statement = category.split('#')[0]!.split('@')[1]
+  if (!statement) return true
+  const last = lastStatement(date)
+  const [y, m] = last.split('-').map(Number) as [number, number]
+  return statement === last || statement === iso(y, m, STATEMENT_DAY)
 }
 
 export interface CardBill {

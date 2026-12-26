@@ -3,14 +3,14 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney } from '#shared/utils/format'
-import { isCash, isCredit, pocketsOf, resolvePocket, type Transaction } from '#shared/utils/stats'
+import { isCash, isCredit, pocketsOf, resolvePocket, sourceId, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู: เงินคืนที่เข้าบัญชีนี้บอกว่าไว้จ่ายบัตรไหม แทนสถานะกันเงินของรายการบนบัตร
 const props = defineProps<{ tx: Transaction; accountId?: string }>()
 const { state, funding } = useStore()
 
 const paysFor = computed(() =>
-  (funding.value.byFund.get(props.tx.id) ?? [])
+  (funding.value.byFund.get(sourceId(props.tx)) ?? [])
     .map(({ item, amount }) => `${item.tx.note || categoryById('expense', item.tx.category).name} ${formatMoney(amount)}`)
     .join(' · '),
 )

@@ -1,4 +1,5 @@
 // ข้อมูลทั้งหมดเก็บในเครื่องแบบเข้ารหัส (useVault) แล้ว sync กับ Google Sheet ผ่าน useSync
+import { withBillCycles } from '#shared/utils/billcycle'
 import { cashbackIdOf, cashbackOf, netCashback } from '#shared/utils/cashback'
 import { CALENDAR_MONTH, todayISO } from '#shared/utils/cycle'
 import { cardFunding } from '#shared/utils/funding'
@@ -60,7 +61,9 @@ if (import.meta.client) {
 }
 
 // รายการสำหรับแสดงผลและสรุปยอด (หัก CashBack ที่ตัวรายการ และรวมรายการย้ายเงินเหลืออัตโนมัติ) ฟอร์มแก้ไขและ sync ใช้ state.transactions
-const netTxs = computed(() => withSweeps(netCashback(state.transactions), state.accounts, cycleSettings.value, today.value))
+const wholeTxs = computed(() => withSweeps(netCashback(state.transactions), state.accounts, cycleSettings.value, today.value))
+// เหมือน wholeTxs แต่เงินจ่ายบิลที่มีของสองรอบแบ่งเป็นสองส่วน (id ของส่วนหลังไม่ใช่รายการจริง ใช้ sourceId)
+const netTxs = computed(() => withBillCycles(wholeTxs.value, state.accounts, cycleSettings.value))
 // มุมของบัญชีและบัตร: ช่วยออกที่คืนเป็นเงินสดนับเป็นส่วนที่จ่ายเอง (เงินในธนาคารออกไปเต็ม ส่วนเงินสดได้คืนแยกต่างหาก)
 const ownTxs = computed(() => {
   const idsOf = (match: (a: Account) => boolean) => new Set(state.accounts.filter((a) => match(a as Account)).map((a) => a.id))
@@ -69,7 +72,7 @@ const ownTxs = computed(() => {
 // ส่วนของการชำระบัตรที่คนอื่นช่วยออก
 const cover = computed(() => cardPayCover(ownTxs.value))
 // โอนไปจ่ายบัตรก้อนไหนจ่ายของรายการไหน
-const funding = computed(() => cardFunding(netTxs.value, state.accounts))
+const funding = computed(() => cardFunding(wholeTxs.value, state.accounts))
 
 let onLocalChange = () => {}
 let opening: Promise<void> | null = null
@@ -188,6 +191,7 @@ export function useStore() {
   return {
     state: readonly(state),
     netTxs,
+    wholeTxs,
     ownTxs,
     cover,
     today,

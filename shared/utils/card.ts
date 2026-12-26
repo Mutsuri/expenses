@@ -3,7 +3,7 @@
 
 import { CARD_FUND, CARD_PAY } from './categories'
 import { addDays } from './cycle'
-import { cardDebt, isCardPay, type Account, type Transaction } from './stats'
+import { cardDebt, isCardPay, signedFor, type Account, type Transaction } from './stats'
 
 export const STATEMENT_DAY = 25
 export const DUE_DAY = 15
@@ -52,7 +52,7 @@ export interface CardBill {
   due: number
   /** บิลนี้มียอดให้ชำระไหม (ใช้บอกว่า "ชำระครบแล้ว") */
   billed: boolean
-  /** รอบที่กำลังใช้ (ยังไม่สรุป): ช่วงวันที่ และยอดที่ยังไม่ได้ชำระ */
+  /** รอบที่กำลังใช้ (ยังไม่สรุป): ช่วงวันที่ และยอดที่ยังไม่ได้ชำระ รวมรายการที่ลงล่วงหน้าไว้ในรอบบิลนี้ (เช่น งวดผ่อน) */
   periodStart: string
   periodEnd: string
   nextDueDate: string
@@ -66,14 +66,16 @@ export function cardBill(card: Account, txs: Transaction[], today: string): Card
   const atStatement = cardDebt(card, mine, statement)
   const paidSince = mine.filter((t) => isCardPay(t) && t.toAccountId === card.id && t.date > statement && t.date <= today).reduce((s, t) => s + t.amount, 0)
   const due = Math.max(0, atStatement - paidSince)
-  const now = cardDebt(card, mine, today)
+  const periodEnd = iso(y, m, STATEMENT_DAY)
+  const ahead = mine.filter((t) => t.type !== 'transfer' && t.date > today && t.date <= periodEnd)
+  const now = cardDebt(card, mine, today) - ahead.reduce((s, t) => s + signedFor(t, card.id), 0)
   return {
     statement,
     dueDate: iso(y, m, DUE_DAY),
     due,
     billed: atStatement > 0,
     periodStart: addDays(statement, 1),
-    periodEnd: iso(y, m, STATEMENT_DAY),
+    periodEnd,
     nextDueDate: iso(y, m + 1, DUE_DAY),
     current: Math.max(0, now - due),
   }

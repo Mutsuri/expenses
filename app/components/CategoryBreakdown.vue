@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById, type TxType } from '#shared/utils/categories'
 import { formatDay, formatMoney } from '#shared/utils/format'
-import { groupAmountOf, isSplitPocket, ownAmount, pocketsOf, resolvePocket, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
+import { groupAmountOf, isSplitPocket, ownAmount, pocketsOf, resolvePocket, sourceId, type Cover, type CycleSummary, type Transaction } from '#shared/utils/stats'
 
 const props = defineProps<{
   summary: CycleSummary
@@ -91,7 +91,7 @@ const items = (category: string) =>
         <div v-for="x in extraFor?.(r.category) ?? []" :key="x.label" class="flex items-center justify-between gap-3 py-2 text-sm">
           <span>{{ x.label }}</span><span class="flex-none tabular-nums">{{ formatMoney(x.value) }}</span>
         </div>
-        <component :is="accountId ? NuxtLink : 'div'" v-for="t in items(r.category)" :key="t.id" :to="accountId ? `/tx/${t.id}` : undefined" class="flex items-center gap-3 py-2 text-sm">
+        <component :is="accountId ? NuxtLink : 'div'" v-for="t in items(r.category)" :key="t.id" :to="accountId ? `/tx/${sourceId(t)}` : undefined" class="flex items-center gap-3 py-2 text-sm">
           <span class="w-14 flex-none text-[13px] text-muted">{{ formatDay(t.date) }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ t.note || r.cat.name }}</div>

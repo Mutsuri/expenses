@@ -50,6 +50,9 @@ export interface Transaction {
   cashback?: number
   /** รายการที่แอปสร้างให้ (ย้ายเงินเหลืออัตโนมัติ) แก้ไขไม่ได้ ไม่บันทึก */
   auto?: boolean
+  /** วันที่ใช้จัดเข้ารอบแทน txDate ปกติ และรายการเต็มของส่วนที่แบ่ง: มีเฉพาะรายการที่ผ่าน withBillCycles ไม่บันทึก */
+  cycleDate?: string
+  partOf?: { id: string; amount: number }
   pocket?: string
   /** กระเป๋าปลายทางการโอน หรือแบ่งหลายกระเป๋า '<กระเป๋า>=<สตางค์>,<กระเป๋า>=<สตางค์>' */
   toPocket?: string
@@ -190,7 +193,7 @@ export function cardPayCover(all: Transaction[]): Map<string, number> {
     .filter((t) => isCardPay(t) && t.toAccountId)
     .sort((a, b) => (a.date === b.date ? a.createdAt - b.createdAt : a.date < b.date ? -1 : 1))
   for (const t of pays) {
-    const key = `${t.toAccountId}@${txDate(t).slice(0, 8)}25`
+    const key = `${t.toAccountId}@${billOf(t)}`
     const rest = left.get(key) ?? 0
     if (rest <= 0) continue
     const used = Math.min(rest, t.amount)
@@ -229,18 +232,24 @@ export const isFromSavings = (t: Pick<Transaction, 'type' | 'category'>) =>
 
 /**
  * วันที่ใช้จัดรายการเข้ารอบ: ชำระบัตร (และเงินที่โอนมาจ่ายบัตร)นับเป็นวันที่ 10 ของเดือนที่สรุปยอด (กลางรอบบัตร 26–25)
- * ให้อยู่รอบเดียวกับที่รูดบัตร ไม่ใช่รอบที่จ่าย. รายการเก่าที่ไม่ได้เก็บวันสรุปยอด:
+ * ให้อยู่รอบเดียวกับที่รูดบัตร ไม่ใช่รอบที่จ่าย (ของที่รูดวันเงินเดือนออกดู withBillCycles). รายการเก่าที่ไม่ได้เก็บวันสรุปยอด:
  * จ่ายวันที่ 1–15 = บิลเดือนก่อน, วันที่ 16 ขึ้นไป = บิลเดือนนี้
  */
 export function txDate(t: Transaction): string {
   if (!isCardPay(t) && !isCardFund(t)) return t.date
-  let statement = t.category.split('@')[1]
-  if (!statement) {
-    const [y, m, d] = t.date.split('-').map(Number) as [number, number, number]
-    statement = new Date(Date.UTC(y, d <= 15 ? m - 2 : m - 1, 25)).toISOString().slice(0, 10)
-  }
-  return `${statement.slice(0, 8)}10`
+  return t.cycleDate ?? `${billOf(t).slice(0, 8)}10`
 }
+
+/** วันสรุปยอดของบิลที่ชำระ (หรือโอนเงินมาจ่าย) */
+export function billOf(t: Transaction): string {
+  const statement = t.category.split('#')[0]!.split('@')[1]
+  if (statement) return `${statement.slice(0, 8)}25`
+  const [y, m, d] = t.date.split('-').map(Number) as [number, number, number]
+  return new Date(Date.UTC(y, d <= 15 ? m - 2 : m - 1, 25)).toISOString().slice(0, 10)
+}
+
+/** id ของรายการที่บันทึกไว้จริง (รายการที่แบ่งเข้าสองรอบใช้ของรายการเต็ม) */
+export const sourceId = (t: Transaction) => t.partOf?.id ?? t.id
 
 /** รายการนี้เกี่ยวกับบัญชีนี้ไหม (รวมเป็นปลายทางการโอน) */
 export const involves = (t: Transaction, accountId: string) =>
@@ -463,14 +472,17 @@ export function cardReserve(txs: Transaction[], ids: ReadonlySet<string>, cardId
     bills.set(key, b)
     return b
   }
+  const relays = new Map(earmarks?.relayed)
   for (const t of txs) {
     if (isCardFund(t)) {
-      const b = bill(`${txDate(t).slice(0, 8)}25`)
+      const b = bill(billOf(t))
       if (ids.has(t.toAccountId ?? '')) b.kept += t.amount
       // เงินที่กันไว้ในบัญชีต้นทางอยู่แล้ว ย้ายที่เฉย ๆ ไม่ใช่กันเพิ่ม
-      if (ids.has(t.accountId)) b.kept -= earmarks?.relayed.get(t.id) ?? 0
+      const relay = Math.min(relays.get(sourceId(t)) ?? 0, t.amount)
+      relays.set(sourceId(t), (relays.get(sourceId(t)) ?? 0) - relay)
+      if (ids.has(t.accountId)) b.kept -= relay
     } else if (isCardPay(t)) {
-      const b = bill(`${txDate(t).slice(0, 8)}25`)
+      const b = bill(billOf(t))
       b.due -= t.amount
       if (ids.has(t.accountId)) b.kept -= t.amount
     } else if (t.type !== 'transfer' && cardIds.has(t.accountId)) {

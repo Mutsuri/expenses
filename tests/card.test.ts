@@ -40,6 +40,13 @@ describe('card statement', () => {
     expect(cardPayCategory(card, [...txs, pay(3_000_00, '2026-12-01')], '2026-12-02')).toBe('card-pay@2026-12-25')
   })
 
+  it('counts charges already booked ahead in the current period, not the next one', () => {
+    const txs = [tx({ amount: 1_039_20, date: '2026-12-24' }), pay(1_039_20, '2026-12-26'), tx({ amount: 1_039_20, date: '2027-01-25' }), tx({ amount: 700_00, date: '2027-01-26' })]
+    expect(cardBill(card, txs, '2026-12-27')).toMatchObject({ due: 0, current: 1_039_20 })
+    expect(cardBill(card, txs, '2026-12-24')).toMatchObject({ due: 0, current: 1_039_20 })
+    expect(cardBill(card, txs, '2027-01-26')).toMatchObject({ due: 1_039_20, current: 700_00 })
+  })
+
   it('paying early clears the current period', () => {
     const txs = [tx({ amount: 3_000_00, date: '2026-11-03' }), tx({ type: 'income', category: 'cashback', amount: 150_00, date: '2026-11-04' })]
     expect(cardBill(card, txs, '2026-11-12').current).toBe(2_850_00)

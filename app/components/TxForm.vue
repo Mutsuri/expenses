@@ -12,7 +12,7 @@ import { bankById } from '#shared/utils/banks'
 const props = defineProps<{ initial?: Transaction; accountId?: string; type?: TxKind; toAccountId?: string; topUp?: boolean }>()
 // months: จดเป็นรายการผ่อน (เฉพาะรายจ่ายใหม่บนบัตรเครดิต), cashback: ยอด CashBack ที่ได้จากรายจ่ายนี้ (ไม่มี = ลบของเดิม)
 const emit = defineEmits<{ save: [value: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, months?: number, cashback?: number] }>()
-const { state, funding, hasSalary, netTxs } = useStore()
+const { state, funding, hasSalary, wholeTxs: netTxs } = useStore()
 // ผู้ใช้ที่ไม่มีเงินเดือนไม่ต้องมีหมวดเงินเดือน, รายรับของบัตรเครดิตมีแค่ CashBack
 const categories = computed(() => ({
   expense: CATEGORIES.expense,

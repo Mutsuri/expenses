@@ -2,7 +2,7 @@
 import { bankById } from '#shared/utils/banks'
 import { categoryById } from '#shared/utils/categories'
 import { formatMoney, formatWeekday } from '#shared/utils/format'
-import { groupByDay, isCardFund, isCardPay, isCash, isFromSavings, isPocketMove, isSplitPocket, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, toPocketParts, type Account, type Transaction } from '#shared/utils/stats'
+import { groupByDay, isCardFund, isCardPay, isCash, isFromSavings, isPocketMove, isSplitPocket, pocketAmount, pocketsOf, refundExtraFor, refundFor, resolvePocket, signedFor, sourceId, toPocketParts, type Account, type Transaction } from '#shared/utils/stats'
 
 // accountId = บัญชีที่กำลังดู ใช้บอกว่าการโอนเป็นเข้าหรือออก, filtered = มีตัวกรองอยู่ (ข้อความตอนไม่มีรายการ)
 const props = defineProps<{ items: Transaction[]; accountId: string; filtered?: boolean; pocket?: string }>()
@@ -106,13 +106,14 @@ function view(t: Transaction): { icon: string; title: string; sub: string; peer?
     <div v-for="(g, gi) in groups" :key="g.date" class="rise" :style="{ '--i': gi }">
       <div class="mx-1 mt-4 mb-1.5 text-[13px] text-muted">{{ formatWeekday(g.date) }}</div>
       <div class="card divide-y divide-line overflow-hidden p-0">
-        <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${t.id}`" class="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
+        <NuxtLink v-for="t in g.items" :key="t.id" :to="`/tx/${sourceId(t)}`" class="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-2">
           <span class="grid size-9 flex-none place-items-center rounded-full bg-card-2 text-[22px] transition-colors group-hover:bg-card">{{ view(t).icon }}</span>
           <div class="min-w-0 flex-1">
             <div class="truncate">{{ view(t).title }}</div>
             <div class="text-[13px] leading-5 text-muted">{{ [view(t).sub, view(t).peer].filter(Boolean).join(' ') }}</div>
             <div v-if="splitText(t)" class="text-xs leading-5 tabular-nums text-accent">👛 {{ splitText(t) }}</div>
             <div v-if="pocketTag(t)" class="text-xs leading-5 text-accent">👛 {{ pocketTag(t) }}</div>
+            <div v-if="t.partOf" class="text-xs leading-5 tabular-nums text-accent">ส่วนของรอบนี้ จากยอดเต็ม {{ formatMoney(t.partOf.amount) }}</div>
             <CashbackBadge v-if="t.cashback" :amount="t.amount" :cashback="t.cashback" />
             <FundInfo :tx="t" :account-id="accountId" />
           </div>

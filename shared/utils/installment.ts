@@ -54,6 +54,31 @@ export interface ActivePlan {
   remaining: number
 }
 
+export interface Upcoming {
+  name: string
+  /** รายการถัดไปที่จะถึง */
+  next: Transaction
+  /** จำนวนรายการที่ยังไม่ถึง (งวดของแผนเดียวกันรวมเป็นแถวเดียว) */
+  count: number
+  total: number
+}
+
+/** รายจ่ายของบัญชีนี้ที่ลงวันที่ล่วงหน้าไว้ (หลังวันนี้) เรียงตามวันที่ใกล้สุดก่อน */
+export function upcomingCharges(txs: Transaction[], accountId: string, today: string): Upcoming[] {
+  const rows = new Map<string, Upcoming>()
+  const list = txs.filter((t) => t.type === 'expense' && t.accountId === accountId && t.date > today).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.createdAt - b.createdAt))
+  for (const t of list) {
+    const plan = installmentOf(t.id)
+    const key = plan?.planId ?? t.id
+    const row = rows.get(key)
+    if (row) {
+      row.count++
+      row.total += t.amount
+    } else rows.set(key, { name: plan ? t.note.replace(/\s*\(?ผ่อน \d+\/\d+\)?$/, '') : t.note, next: t, count: 1, total: t.amount })
+  }
+  return [...rows.values()]
+}
+
 /** แผนผ่อนของบัญชีนี้ที่ยังมีงวดเหลือ เรียงตามงวดที่เหลือน้อยก่อน */
 export function activePlans(txs: Transaction[], accountId: string, today: string): ActivePlan[] {
   const plans = new Map<string, ActivePlan>()

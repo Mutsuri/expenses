@@ -33,7 +33,7 @@ const viewCycleTxs = computed(() => inCycle(viewTxs.value, cycle.value).filter((
 // บัตรเครดิต: บิลที่สรุปแล้ว (ชำระแล้วเป็น 0) และยอดรอบบิลที่กำลังใช้
 const bill = computed(() => (account.value && credit.value ? cardBill(account.value, txs.value, todayISO()) : null))
 const periodSummary = computed(() =>
-  bill.value ? summarize(inCycle(viewTxs.value, { start: bill.value.periodStart, end: todayISO() }), 0, id) : null,
+  bill.value ? summarize(inCycle(viewTxs.value, { start: bill.value.periodStart, end: bill.value.periodEnd }), 0, id) : null,
 )
 // ย้ายเงินเหลืออัตโนมัติไม่แสดงเป็นรายการ และไม่นับเข้า/ออก (นับเป็นเงินเดิมในกระเป๋าปลายทาง)
 const cycleTxs = computed(() => inCycle(txs.value, cycle.value).filter((t) => !t.auto))
@@ -356,6 +356,8 @@ function pickCycle(key: string) {
         </section>
         <!-- บิลสรุปวันที่ 25 จ่ายได้ตั้งแต่วันที่ 26 จนกว่าจะชำระครบ -->
         <NuxtLink v-if="bill?.due" :to="`/tx/new?type=transfer&to=${id}`" class="btn btn-block mt-2.5">💳 ชำระบัตร</NuxtLink>
+
+        <CardUpcoming v-if="bill" :account-id="id" :period-end="bill.periodEnd" class="card mt-2.5" />
 
         <!-- บัญชีจ่ายบัตร: เงินพอไหม / หน้าบัตร: เฉพาะเมื่อต้องโอนเพิ่ม -->
         <CardTopUp v-if="credit || isCardPayer(account as Account)" :always="!credit" />

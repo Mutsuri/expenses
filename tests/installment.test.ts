@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CALENDAR_MONTH } from '../shared/utils/cycle'
 import { DEFAULT_HOLIDAYS } from '../shared/utils/holidays'
-import { activePlans, installmentOf, planInstallments } from '../shared/utils/installment'
+import { activePlans, installmentOf, planInstallments, upcomingCharges } from '../shared/utils/installment'
 
 const payday = { paydayDay: 25, holidays: DEFAULT_HOLIDAYS }
 const base = { accountId: 'c', type: 'expense' as const, category: 'online-shop', amount: 10_000_00, date: '2026-10-26', note: 'มือถือ' }
@@ -48,5 +48,21 @@ describe('activePlans', () => {
 
   it('ผ่อนครบแล้วไม่แสดง', () => {
     expect(activePlans(plan, 'c', '2026-12-31')).toEqual([])
+  })
+})
+
+describe('upcomingCharges', () => {
+  const at = (p: object) => ({ ...base, id: 'x', createdAt: 0, updatedAt: 0, ...p })
+  const plan = planInstallments(base, 3, 'p1', payday).map((t) => at(t))
+
+  it('งวดของแผนเดียวกันรวมเป็นแถวเดียว รายการเดี่ยวแยกแถว ใกล้สุดก่อน', () => {
+    const air = at({ id: 'air', note: 'ผ่อนแอร์', amount: 1_039_20, date: '2027-01-25' })
+    const rows = upcomingCharges([air, ...plan], 'c', '2026-10-30')
+    expect(rows.map((r) => [r.name, r.next.date, r.count, r.total])).toEqual([['มือถือ', '2026-11-25', 2, 6_666_66], ['ผ่อนแอร์', '2027-01-25', 1, 1_039_20]])
+  })
+
+  it('ถึงวันแล้ว บัญชีอื่น และรายรับ ไม่แสดง', () => {
+    const txs = [at({ date: '2026-12-27' }), at({ accountId: 'k', date: '2027-01-25' }), at({ type: 'income', date: '2027-01-25' })]
+    expect(upcomingCharges(txs, 'c', '2026-12-27')).toEqual([])
   })
 })

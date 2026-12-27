@@ -1,4 +1,5 @@
-// ตัวเลขหลักของภาพรวม: เหลือใช้ได้จริง = เงินในบัญชี − ที่ต้องจ่ายบัตร = เงินเข้า − เงินออก (± เงินที่ออกแทนคนอื่น)
+// ตัวเลขหลักของภาพรวม: เหลือใช้ได้จริง = เงินในบัญชี − ที่กันไว้จ่ายบัตร = เงินเข้า − เงินออก (± เงินที่ออกแทนคนอื่น)
+// บัตรที่รูดแล้วแต่ยังไม่ได้จ่ายหรือกันเงินไว้ยังไม่หัก (short) หักเมื่อโอนมากันไว้หรือจ่ายบิล
 import { CARRY, SAVINGS } from './categories'
 import { balanceOf, cardReserve, fundOf, txDate, type Account, type CycleSummary, type Earmarks, type Transaction } from './stats'
 
@@ -7,6 +8,7 @@ export interface CycleMoney {
   inBank: number
   /** ยอดบัตรทุกใบที่ยังไม่ได้จ่าย ณ สิ้นรอบ */
   cardDue: number
+  /** เงินในบัญชีที่ไม่ได้กันไว้จ่ายบัตร */
   left: number
   /** เงินในบัญชีที่กันไว้จ่ายบัตรแล้ว */
   reserve: number
@@ -25,7 +27,7 @@ export function cycleMoney(banks: readonly Account[], cards: readonly Account[],
   const inBank = banks.reduce((s, a) => s + balanceOf(a, past), 0)
   const cardDue = cards.reduce((s, a) => s + Math.max(0, -balanceOf(a, past)), 0)
   const reserve = cardReserve(past, new Set(banks.map((a) => a.id)), new Set(cards.map((a) => a.id)), earmarks)
-  return { inBank, cardDue, left: inBank - cardDue, reserve, short: Math.max(0, cardDue - reserve) }
+  return { inBank, cardDue, left: inBank - reserve, reserve, short: Math.max(0, cardDue - reserve) }
 }
 
 export interface CardTopUp {
@@ -72,6 +74,13 @@ export function cardPass(s: CycleSummary, sales: number): CardPass {
   return { saleIn, savingsIn, sale, savings, relay, total: sale + savings + relay }
 }
 
+/**
+ * ส่วนที่จ่ายเองของบัตรที่รูดในรอบนี้แต่ยังไม่ได้จ่ายหรือกันเงินไว้ (ยังไม่นับเป็นเงินออก)
+ * own = รูดบัตรส่วนที่จ่ายเอง, shared = ช่วยออกที่ยังไม่ได้คืน, short/before = ยอดที่ยังไม่ได้กันเงิน ณ สิ้นรอบนี้/รอบก่อน
+ */
+export const cardLater = (own: number, shared: number, short: number, before: number): number =>
+  Math.max(0, Math.min(own, short - before - shared))
+
 export interface CycleFlow {
   /** ที่มาของเงิน (หมวดรายรับ และ CARRY = จากเดือนที่แล้ว) */
   sources: { category: string; amount: number }[]
@@ -89,7 +98,7 @@ export interface CycleFlow {
   others: number
 }
 
-/** เงินเข้า − เงินออก + savingsLeft + others = left เสมอ */
+/** เงินเข้า − เงินออก + savingsLeft + others = left เสมอ (spend = รายจ่ายที่ไม่รวม cardLater) */
 export function cycleFlow(total: CycleSummary, carry: number, spend: number, left: number): CycleFlow {
   const income = total.byCategory.filter((c) => c.type === 'income')
   const moved = income.filter((c) => c.category === SAVINGS).reduce((s, c) => s + c.amount, 0)

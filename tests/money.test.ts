@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { withFundItems, withSavings, cardFunding } from '../shared/utils/funding'
-import { cardPass, cardTopUp, cycleFlow, cycleMoney, saleForCard, uptoCycle } from '../shared/utils/money'
+import { cardLater, cardPass, cardTopUp, cycleFlow, cycleMoney, saleForCard, uptoCycle } from '../shared/utils/money'
 import {
-  accountRest, accountSummary, cardOwnSpend, cardPayCover, carryTransfers, ignoreCashShare, inCycle, inOverview, isCardPayer, isCash, isCredit, overview, pocketsOf, totalSpend, unpaidBefore, withCardPayer,
+  accountRest, accountSummary, cardOwnSpend, cardPayCover, carryTransfers, ignoreCashShare, inCycle, inOverview, isCardPayer, isCash, isCredit, overview, pocketsOf, sharedPending, totalSpend, txDate, withCardPayer,
   type Account, type Transaction,
 } from '../shared/utils/stats'
 
@@ -21,12 +21,15 @@ function page(txs: Transaction[], cycle = c) {
   const cards = accounts.filter(isCredit)
   const bank = overview(banks, own, cycle, sal, cardPayCover(own), accounts)
   const spend = totalSpend(bank.total, cardOwnSpend(inCycle(own, cycle), new Set(['c'])))
+  const funding = cardFunding(txs, accounts)
+  const before = cycleMoney(banks, cards, txs.filter((t) => txDate(t) < cycle.start), funding)
   const carry =
     banks.flatMap((a) => carryTransfers(a, accounts, txs, cycle, sal)).reduce((s, x) => s + x.amount, 0) +
     bank.rows.reduce((s, r) => { const x = accountRest(r.account, txs, cycle, sal, r.summary); return s + x.remain + x.bill }, 0) -
-    unpaidBefore(cards, txs, cycle.start)
-  const money = cycleMoney(banks, cards, uptoCycle(txs, cycle.end), cardFunding(txs, accounts))
-  return { money, flow: cycleFlow(bank.total, carry, spend.total, money.left) }
+    before.reserve
+  const money = cycleMoney(banks, cards, uptoCycle(txs, cycle.end), funding)
+  const later = cardLater(spend.card, sharedPending(inCycle(own, cycle), new Set(['c'])), money.short, before.short)
+  return { money, later, flow: cycleFlow(bank.total, carry, spend.total - later, money.left) }
 }
 const salary = tx({ type: 'transfer', category: 'transfer', accountId: 'sal', toAccountId: 'k', amount: 8000_00, date: '2026-11-25' })
 const lunch = tx({ amount: 500_00 })
@@ -38,9 +41,9 @@ describe('ภาพรวม: เงินเข้า − เงินออก
     const buy = tx({ type: 'transfer', category: withSavings('transfer', true), accountId: 'sal', toAccountId: 'k', amount: 8500_00 })
     const move = tx({ type: 'transfer', category: withFundItems('card-fund@2026-12-25', ['g']), accountId: 'k', toAccountId: 's', amount: 13475_00 })
     const { money, flow } = page([salary, lunch, gadget, sale, buy, move])
-    expect(money).toEqual({ inBank: 22000_00, cardDue: 13500_00, left: 8500_00, reserve: 13475_00, short: 25_00 })
+    expect(money).toEqual({ inBank: 22000_00, cardDue: 13500_00, left: 8525_00, reserve: 13475_00, short: 25_00 })
     // เงินเดิมไม่ใช่เงินเข้า แต่หักจากเงินออก
-    expect(flow).toMatchObject({ in: 14000_00, out: 5500_00, savings: 8500_00, savingsLeft: 0, others: 0 })
+    expect(flow).toMatchObject({ in: 14000_00, out: 5475_00, savings: 8500_00, savingsLeft: 0, others: 0 })
     expect(Object.fromEntries(flow.sources.map((s) => [s.category, s.amount]))).toEqual({ carry: 1000_00, salary: 8000_00, 'other-inc': 5000_00 })
   })
 
@@ -51,24 +54,32 @@ describe('ภาพรวม: เงินเข้า − เงินออก
     expect(flow.in - flow.out + flow.savingsLeft + flow.others).toBe(money.left)
   })
 
-  it('จ่ายบิลแล้วเหลือเท่าเดิม', () => {
-    const before = page([salary, lunch, gadget]).money.left
+  it('รูดบัตรแล้วยังไม่หัก หักเมื่อกันเงินไว้หรือจ่ายบิล และไม่หักซ้ำ', () => {
+    const before = page([salary, lunch, gadget])
+    expect(before.money.left).toBe(8500_00)
+    expect(before.later).toBe(13500_00)
+    expect(before.flow).toMatchObject({ in: 9000_00, out: 500_00, others: 0 })
+    const fund = tx({ type: 'transfer', category: 'card-fund@2026-12-25', accountId: 'k', toAccountId: 's', amount: 5000_00, date: '2026-12-20' })
+    const kept = page([salary, lunch, gadget, fund])
+    expect(kept.money.left).toBe(3500_00)
+    expect(kept.flow).toMatchObject({ out: 5500_00, others: 0 })
+    expect(page([salary, lunch, gadget, fund, { ...fund, id: 'p', category: 'card-pay@2026-12-25', accountId: 's', toAccountId: 'c' }]).flow).toEqual(kept.flow)
     const pay = tx({ type: 'transfer', category: 'card-pay@2026-12-25', accountId: 'k', toAccountId: 'c', amount: 5000_00, date: '2026-12-20' })
     const after = page([salary, lunch, gadget, pay])
-    expect(after.money.left).toBe(before)
+    expect(after.money.left).toBe(3500_00)
     expect(after.flow.others).toBe(0)
   })
 
-  it('บิลรอบก่อนที่ยังไม่จ่าย หักจากเงินเดือนที่แล้ว', () => {
+  it('บิลรอบก่อนที่ยังไม่จ่าย ยังไม่หักจากเงินเดือนที่แล้ว', () => {
     const old = tx({ accountId: 'c', amount: 300_00, date: '2026-11-10' })
     const { money, flow } = page([old, salary, lunch])
-    expect(flow.sources[0]).toEqual({ category: 'carry', amount: 700_00 })
+    expect(flow.sources[0]).toEqual({ category: 'carry', amount: 1000_00 })
     expect(flow.others).toBe(0)
-    expect(money.left).toBe(8200_00)
+    expect(money.left).toBe(8500_00)
   })
 
   it('รอบก่อนใช้เกิน นับเป็นเงินออก ไม่ใช่เงินเข้าติดลบ', () => {
-    const old = tx({ accountId: 'c', amount: 1900_00, date: '2026-11-10' })
+    const old = tx({ amount: 1900_00, date: '2026-11-10' })
     const { money, flow } = page([old, salary, lunch])
     expect(flow).toMatchObject({ in: 8000_00, out: 1400_00, over: 900_00, others: 0 })
     expect(flow.sources.map((s) => s.category)).toEqual(['salary'])
@@ -90,11 +101,15 @@ describe('ภาพรวม: เงินเข้า − เงินออก
 
   it('ออกแทนคนอื่นที่ยังไม่ได้คืน แยกเป็นบรรทัดของตัวเอง พอได้คืนแล้วหายไป', () => {
     const meal = tx({ accountId: 'c', amount: 1000_00, shared: 600_00 })
-    expect(page([salary, meal]).flow).toMatchObject({ out: 400_00, others: -600_00 })
     const back = { ...meal, refunds: [{ accountId: 's', amount: 600_00 }] }
-    expect(page([salary, back]).flow).toMatchObject({ out: 400_00, others: 0 })
     const cash = { ...meal, refunds: [{ accountId: 'cash', amount: 600_00 }] }
-    expect(page([salary, cash]).flow).toMatchObject({ out: 1000_00, others: 0 })
+    for (const m of [meal, back, cash]) expect(page([salary, m]).flow).toMatchObject({ out: 0, others: 0 })
+    const fund = tx({ type: 'transfer', category: 'card-fund@2026-12-25', accountId: 'k', toAccountId: 's', amount: 400_00 })
+    expect(page([salary, meal, fund]).flow).toMatchObject({ out: 400_00, others: 0 })
+    const pay = tx({ type: 'transfer', category: 'card-pay@2026-12-25', accountId: 'k', toAccountId: 'c', amount: 1000_00 })
+    expect(page([salary, meal, pay]).flow).toMatchObject({ out: 400_00, others: -600_00 })
+    expect(page([salary, back, pay]).flow).toMatchObject({ out: 400_00, others: 0 })
+    expect(page([salary, cash, pay]).flow).toMatchObject({ out: 1000_00, others: 0 })
   })
 })
 

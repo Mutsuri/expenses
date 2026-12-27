@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { withBillCycles } from '../shared/utils/billcycle'
 import { CALENDAR_MONTH, cycleByKey } from '../shared/utils/cycle'
 import { cardFunding } from '../shared/utils/funding'
-import { cycleFlow, cycleMoney, uptoCycle } from '../shared/utils/money'
+import { cardLater, cycleFlow, cycleMoney, uptoCycle } from '../shared/utils/money'
 import {
-  accountRest, balanceOf, cardOwnSpend, cardPayCover, cardReserve, inCycle, inOverview, overview, pocketBalance, sourceId, totalSpend, txDate, unpaidBefore,
+  accountRest, balanceOf, cardOwnSpend, cardPayCover, cardReserve, inCycle, inOverview, overview, pocketBalance, sharedPending, sourceId, totalSpend, txDate,
   type Account, type Transaction,
 } from '../shared/utils/stats'
 
@@ -25,9 +25,12 @@ function page(raw: Transaction[], key: string) {
   const cards = [accounts[3]!]
   const bank = overview(banks, txs, c, sal, cardPayCover(txs), accounts)
   const spend = totalSpend(bank.total, cardOwnSpend(inCycle(txs, c), new Set(['c'])))
-  const carry = bank.rows.reduce((s, r) => { const x = accountRest(r.account, txs, c, sal, r.summary); return s + x.remain + x.bill }, 0) - unpaidBefore(cards, txs, c.start)
-  const money = cycleMoney(banks, cards, uptoCycle(txs, c.end), cardFunding(raw, accounts))
-  return { left: money.left, others: cycleFlow(bank.total, carry, spend.total, money.left).others }
+  const funding = cardFunding(raw, accounts)
+  const before = cycleMoney(banks, cards, txs.filter((t) => txDate(t) < c.start), funding)
+  const carry = bank.rows.reduce((s, r) => { const x = accountRest(r.account, txs, c, sal, r.summary); return s + x.remain + x.bill }, 0) - before.reserve
+  const money = cycleMoney(banks, cards, uptoCycle(txs, c.end), funding)
+  const later = cardLater(spend.card, sharedPending(inCycle(txs, c), new Set(['c'])), money.short, before.short)
+  return { left: money.left, others: cycleFlow(bank.total, carry, spend.total - later, money.left).others }
 }
 
 describe('จ่ายบิลที่มีของรูดวันเงินเดือนออก', () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // ภาพรวมของรอบ เรียงตามคำถาม: เหลือใช้ได้จริงเท่าไร → มาจากไหน ไปไหน → เงินจ่ายบัตรพร้อมไหม → เงินอยู่ที่ไหน → หมดไปกับอะไร
-// ทุกยอดลงตัวกัน: เงินเข้า − เงินออก = เงินในบัญชี − ที่ต้องจ่ายบัตร = เหลือใช้ได้จริง (ดู shared/utils/money.ts)
+// ทุกยอดลงตัวกัน: เงินเข้า − เงินออก = เงินในบัญชี − ที่กันไว้จ่ายบัตร = เหลือใช้ได้จริง (ดู shared/utils/money.ts)
 import { bankById } from '#shared/utils/banks'
 import { cardBill } from '#shared/utils/card'
 import { nettedCashback } from '#shared/utils/cashback'
@@ -16,7 +16,7 @@ const currentKey = cycleOf(todayISO(), cycleSettings.value).key
 const cycleKey = ref(currentKey)
 const cycle = computed(() => shiftCycle(cycleKey.value, 0, cycleSettings.value))
 const isCurrent = computed(() => cycleKey.value === currentKey)
-const { salaryIds, banks, cards, bankIds, cardIds, bank, credit, spend, carried, rests, unpaid, past, money, flow } = useOverview(cycle)
+const { salaryIds, banks, cards, bankIds, cardIds, bank, credit, spend, carried, rests, held, later, past, money, flow } = useOverview(cycle)
 
 const accountName = (id?: string) => {
   const a = state.accounts.find((x) => x.id === id)
@@ -52,13 +52,13 @@ function sourceLabel(category: string): string {
   return category === CARRY ? 'เหลือจากเดือนที่แล้ว' : categoryById('income', category).name
 }
 const savingsName = computed(() => `เงินเดิม${salaryName.value ? `จาก${salaryName.value}` : ''}`)
-// เหลือจากเดือนที่แล้วแยกตามกระเป๋า/บัญชี และหักบัตรรอบก่อนที่ยังไม่จ่าย
+// เหลือจากเดือนที่แล้วแยกตามกระเป๋า/บัญชี และหักเงินที่กันไว้จ่ายบัตรรอบก่อน
 const carryDetails = computed<Detail[]>(() => [
   ...bank.value.rows.flatMap((r) =>
     carryParts(r.account, netTxs.value, cycle.value, salaryIds.value, rests.value.get(r.account.id)!).map((x) => ({ label: x.label, sub: accountName(r.account.id), value: x.value })),
   ),
   ...carried.value.map((x) => ({ label: x.tx.note || 'โอนมาใช้ต่อ', sub: `${accountName(x.tx.accountId)} → ${accountName(x.tx.toAccountId)}`, value: x.amount })),
-  ...(unpaid.value ? [{ label: 'หักบัตรรอบก่อนที่ยังไม่จ่าย', value: -unpaid.value }] : []),
+  ...(held.value ? [{ label: 'หักเงินที่กันไว้จ่ายบัตรรอบก่อน', value: -held.value }] : []),
 ])
 const sources = computed(() =>
   flow.value.sources.map((s) => {
@@ -157,7 +157,8 @@ const spendItems = (type: TxType, category: string) => [
           <div class="text-[40px] leading-[1.2] font-bold tabular-nums" :class="{ 'text-expense': money.left < 0 }">฿<CountUp :value="money.left" /></div>
           <div class="mt-2 space-y-0.5 border-t border-line pt-2.5 text-sm tabular-nums">
             <div v-for="p in places" :key="p.account.id" class="flex justify-between gap-3"><span class="min-w-0 truncate text-muted">เงินใน{{ accountName(p.account.id) }}</span><span class="flex-none">{{ formatMoney(p.balance) }}</span></div>
-            <div v-if="cards.length" class="flex justify-between gap-3"><span class="text-muted">หักยอดบัตรที่ต้องจ่าย</span><span>{{ formatMoney(-money.cardDue) }}</span></div>
+            <div v-if="money.reserve" class="flex justify-between gap-3"><span class="text-muted">หักเงินที่กันไว้จ่ายบัตร</span><span>{{ formatMoney(-money.reserve) }}</span></div>
+            <div v-if="money.short" class="pt-1 text-[13px] text-muted">ยังไม่หักบัตรที่ยังไม่ได้จ่าย {{ formatMoney(money.short) }}</div>
             <div v-if="notCounted" class="pt-1 text-[13px] text-muted">ไม่รวมเงินใน{{ notCounted }}</div>
           </div>
         </section>
@@ -193,7 +194,7 @@ const spendItems = (type: TxType, category: string) => [
           </div>
           <div class="mt-1 text-[15px]">
             <div class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">🏦</span><span class="flex-1">จ่ายจากบัญชี</span><span>{{ formatMoney(-spend.bank) }}</span><span class="w-3 flex-none" /></div>
-            <div v-if="cards.length" class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">💳</span><span class="flex-1">รูดบัตร (ส่วนที่จ่ายเอง)</span><span>{{ formatMoney(-spend.card) }}</span><span class="w-3 flex-none" /></div>
+            <div v-if="cards.length" class="flex items-center gap-2.5 py-1.5"><span class="w-6 flex-none text-center" aria-hidden="true">💳</span><span class="min-w-0 flex-1">บัตรที่จ่ายหรือกันเงินแล้ว<span v-if="later" class="block text-xs text-muted">รูดแล้วยังไม่จ่าย {{ formatMoney(later) }} ยังไม่นับ</span></span><span>{{ formatMoney(later - spend.card) }}</span><span class="w-3 flex-none" /></div>
             <div v-if="flow.over">
               <button type="button" class="flex w-full items-center gap-2.5 py-1.5 text-left" :aria-expanded="opened.has('out:over')" @click="toggle('out:over')">
                 <span class="w-6 flex-none text-center" aria-hidden="true">↩️</span>
@@ -349,7 +350,8 @@ const spendItems = (type: TxType, category: string) => [
           <ul class="mt-1.5 list-disc space-y-1 pl-5">
             <li>ไม่รวมเงินในบัญชีรับเงินเดือนและเงินสด เงินที่โอนมาจากบัญชีรับเงินเดือนนับเป็นเงินเข้า</li>
             <li>เงินเดิมที่โอนมาซื้อของไม่นับเป็นเงินเข้า แต่เอาไปหักจากเงินออก</li>
-            <li>ของที่รูดบัตรนับเป็นเงินออกทันทีที่รูด ไม่นับซ้ำตอนจ่ายบิล และหัก CashBack แล้ว</li>
+            <li>ของที่รูดบัตรนับเป็นเงินออกเมื่อโอนเงินมากันไว้หรือจ่ายบิล ก่อนหน้านั้นยังไม่หักจากเงินที่เหลือ</li>
+            <li>"หมดไปกับอะไร" นับของที่รูดบัตรทันทีที่รูด และหัก CashBack แล้ว ยอดจึงอาจมากกว่าเงินออก</li>
             <li>บิลของรอบไหนนับเป็นของรอบนั้น แม้จ่ายหรือโอนเงินมาจ่ายหลังขึ้นรอบใหม่แล้ว</li>
             <li>โอนระหว่างบัญชีตัวเองไม่นับ ส่วนที่คนอื่นช่วยออกไม่นับเป็นรายจ่ายของเรา</li>
           </ul>
